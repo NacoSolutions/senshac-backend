@@ -1,0 +1,156 @@
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+function timingSafeEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function oauthPopupHtml(provider, status, content) {
+  const payload = JSON.stringify(content).replace(/</g, '\\u003c');
+  return `<!doctype html><html><body><script>
+    (function() {
+      function receiveMessage(e) {
+        window.opener.postMessage('authorization:${provider}:${status}:' + ${JSON.stringify(payload)}, e.origin);
+        window.removeEventListener('message', receiveMessage, false);
+      }
+      window.addEventListener('message', receiveMessage, false);
+      window.opener.postMessage('authorizing:${provider}', '*');
+    })();
+  </script></body></html>`;
+}
+
+async function handleAuth(request, env) {
+  const url = new URL(request.url);
+  if (!env.GITHUB_CLIENT_ID) return new Response('GITHUB_CLIENT_ID not configured', { status: 503 });
+  const redirectUri = `${url.origin}/callback`;
+  const authUrl = new URL('https://github.com/login/oauth/authorize');
+  authUrl.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('scope', 'repo,user');
+  return Response.redirect(authUrl.toString(), 302);
+}
+
+async function handleCallback(request, env) {
+  const url = new URL(request.url);
+  const code = url.searchParams.get('code');
+  if (!code) return new Response('Missing OAuth code', { status: 400 });
+  if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
+    return new Response('GitHub OAuth secrets not configured', { status: 503 });
+  }
+  const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_id: env.GITHUB_CLIENT_ID,
+      client_secret: env.GITHUB_CLIENT_SECRET,
+      code,
+    }),
+  });
+  const data = await tokenRes.json();
+  if (!tokenRes.ok || data.error || !data.access_token) {
+    return new Response(oauthPopupHtml('github', 'error', data), {
+      status: 400,
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    });
+  }
+  return new Response(
+    oauthPopupHtml('github', 'success', { token: data.access_token, provider: 'github' }),
+    { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+  );
+}
+
+async function handleMediaUpload(request, env) {
+  const auth = request.headers.get('Authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!env.MEDIA_UPLOAD_TOKEN || !timingSafeEqual(token, env.MEDIA_UPLOAD_TOKEN)) {
+    return json({ ok: false, error: 'unauthorized' }, 401);
+  }
+  const formData = await request.formData();
+  const file = formData.get('file');
+  const key = String(formData.get('key') || '').replace(/^\/+/, '');
+  const dispatch = formData.get('dispatch') !== 'false';
+  if (!(file instanceof File) || !key || key.includes('..')) {
+    return json({ ok: false, error: 'invalid-file-or-key' }, 400);
+  }
+  await env.MEDIA_RAW.put(key, file.stream(), {
+    httpMetadata: { contentType: file.type || 'application/octet-stream' },
+  });
+
+  let dispatched = false;
+  if (dispatch && env.GITHUB_DISPATCH_TOKEN && env.MEDIA_RUNNER_REPO) {
+    const ghRes = await fetch(`https://api.github.com/repos/${env.MEDIA_RUNNER_REPO}/dispatches`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'senshac-backend',
+      },
+      body: JSON.stringify({
+        event_type: 'process-media',
+        client_payload: { raw_key: key },
+      }),
+    });
+    dispatched = ghRes.ok;
+  }
+  return json({ ok: true, key, bucket: 'senshac-media-raw', dispatched });
+}
+
+async function prunePagesDeployments(env) {
+  const token = env.CLOUDFLARE_API_TOKEN;
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID || '41d4ea19fb0990f630257332c927aedb';
+  const project = env.PAGES_PROJECT || 'senshac-landing';
+  if (!token) return { ok: false, error: 'missing-cloudflare-token' };
+  const base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${project}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const all = [];
+  for (let page = 1; page <= 20; page++) {
+    const res = await fetch(`${base}/deployments?per_page=25&page=${page}`, { headers });
+    const data = await res.json();
+    if (!data.success) break;
+    const list = data.result || [];
+    all.push(...list);
+    if (list.length < 25) break;
+  }
+  const toDelete = all.slice(20);
+  let deleted = 0;
+  for (let i = 0; i < toDelete.length; i += 10) {
+    const batch = toDelete.slice(i, i + 10);
+    const results = await Promise.all(
+      batch.map((d) =>
+        fetch(`${base}/deployments/${d.id}?force=true`, { method: 'DELETE', headers }).then((r) => r.ok),
+      ),
+    );
+    deleted += results.filter(Boolean).length;
+  }
+  return { ok: true, total: all.length, deleted, kept: Math.min(all.length, 20) };
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/health') {
+      return json({ ok: true, service: 'senshac-backend' });
+    }
+    if (request.method === 'GET' && url.pathname === '/auth') {
+      return handleAuth(request, env);
+    }
+    if (request.method === 'GET' && url.pathname === '/callback') {
+      return handleCallback(request, env);
+    }
+    if (request.method === 'POST' && url.pathname === '/api/media/upload') {
+      return handleMediaUpload(request, env);
+    }
+    return json({ ok: false, error: 'not-found' }, 404);
+  },
+
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(prunePagesDeployments(env));
+  },
+};

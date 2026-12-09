@@ -1,0 +1,15 @@
+name = "senshac-backend"
+main = "src/index.js"
+compatibility_date = "2026-06-06"
+account_id = "41d4ea19fb0990f630257332c927aedb"
+
+[[r2_buckets]]
+binding = "MEDIA_RAW"
+bucket_name = "senshac-media-raw"
+
+[triggers]
+crons = ["0 3 * * 0"]
+
+[vars]
+PAGES_PROJECT = "senshac-landing"
+MEDIA_RUNNER_REPO = "NacoSolutions/senshac-media-runner"
