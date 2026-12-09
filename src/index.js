@@ -62,9 +62,11 @@ const CLOUDFLARE_RECORDS = [
   { name: 'cutover.senshac.com', type: 'CNAME', content: 'senshac-web.pages.dev', proxied: true },
   { name: 'media.senshac.com', type: 'A', content: '192.0.2.1', proxied: true },
 ];
+const DNS_RECORD_COMMENT = 'Managed by Senshac LaLiga DNS toggle';
 const MADRID_RECORDS = LALIGA_HOSTS.map((name) => ({
   name, type: 'A', content: '172.233.114.73', proxied: false, ttl: 60,
 }));
+for (const record of [...CLOUDFLARE_RECORDS, ...MADRID_RECORDS]) record.comment = DNS_RECORD_COMMENT;
 const STATIC_ISP_IPS = new Set(['188.114.96.5', '188.114.97.5']);
 
 function isIpv4(value) {
@@ -127,6 +129,10 @@ async function applyDnsRecords(env, records) {
       }
     }
     if (matching) {
+      const desiredFields = ['type', 'content', 'proxied', 'ttl', 'comment'];
+      const drifted = desiredFields.some((field) => Object.hasOwn(record, field)
+        && matching[field] !== record[field]);
+      if (!drifted) continue;
       const response = await fetch(`${base}/${matching.id}`, {
         method: 'PUT', headers, body: JSON.stringify(record),
       });
