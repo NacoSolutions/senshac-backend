@@ -1,0 +1,133 @@
+const ZONE = 'Europe/Madrid';
+const SLOT_MINUTES = 90;
+const TIMES = ['09:30', '11:30', '13:30', '15:30', '16:30'];
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+}
+
+function dateValid(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T12:00:00Z`));
+}
+
+function slotsFor(date) {
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  return weekday > 0 && weekday < 6 ? TIMES : [];
+}
+
+async function googleToken(env) {
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN) return null;
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, refresh_token: env.GOOGLE_REFRESH_TOKEN, grant_type: 'refresh_token' }),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.access_token) throw new Error('Google authentication failed');
+  return data.access_token;
+}
+
+function localDateTime(date, time) {
+  return `${date}T${time}:00`;
+}
+
+async function availability(date, env) {
+  const slots = slotsFor(date);
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN) return slots;
+  const token = await googleToken(env);
+  const start = `${date}T00:00:00`;
+  const end = `${date}T23:59:59`;
+  const response = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timeMin: `${start}+02:00`, timeMax: `${end}+02:00`, timeZone: ZONE, items: [{ id: env.GOOGLE_CALENDAR_ID || 'primary' }] }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error('Google Calendar availability failed');
+  const busy = data.calendars?.[env.GOOGLE_CALENDAR_ID || 'primary']?.busy || [];
+  return slots.filter((time) => {
+    const begin = new Date(`${localDateTime(date, time)}+02:00`).getTime();
+    const finish = begin + SLOT_MINUTES * 60_000;
+    return busy.every(({ start: from, end: to }) => finish <= Date.parse(from) || begin >= Date.parse(to));
+  });
+}
+
+async function uploadDrive(file, token, folderId) {
+  const metadata = { name: file.name, ...(folderId ? { parents: [folderId] } : {}) };
+  const body = new FormData();
+  body.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+  body.append('file', file, file.name);
+  const response = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink', {
+    method: 'POST', headers: { Authorization: `Bearer ${token}` }, body,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error('Google Drive upload failed');
+  const permission = await fetch(`https://www.googleapis.com/drive/v3/files/${data.id}/permissions`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'anyone', role: 'reader' }),
+  });
+  if (!permission.ok) throw new Error('Google Drive sharing failed');
+  return { name: data.name, url: data.webViewLink || `https://drive.google.com/file/d/${data.id}/view` };
+}
+
+export async function onRequestOptions({ request }) {
+  return new Response(null, { status: 204, headers: corsHeaders(request) });
+}
+
+function corsHeaders(request) {
+  const origin = request.headers.get('Origin') || '';
+  const allowed = origin === 'https://senshac.com' || /^https:\/\/[a-z0-9-]+\.senshac-landing\.pages\.dev$/.test(origin);
+  return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
+}
+
+function withCors(response, request) {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(corsHeaders(request))) headers.set(key, value);
+  return new Response(response.body, { status: response.status, headers });
+}
+
+export async function onRequestGet({ request, env }) {
+  const date = new URL(request.url).searchParams.get('date') || '';
+  if (!dateValid(date)) return withCors(json({ ok: false, error: 'invalid-date' }, 400), request);
+  try { return withCors(json({ slots: await availability(date, env) }), request); }
+  catch (error) { return withCors(json({ ok: false, error: error.message }, 502), request); }
+}
+
+export async function onRequestPost({ request, env }) {
+  try {
+    const multipart = request.headers.get('Content-Type')?.includes('multipart/form-data');
+    const form = multipart ? await request.formData() : null;
+    const data = form ? Object.fromEntries(form.entries()) : await request.json();
+    const files = form ? form.getAll('files').filter((file) => file instanceof File && file.size) : [];
+    if (!data.name?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email || '') || !dateValid(data.date) || !slotsFor(data.date).includes(data.time)) return withCors(json({ ok: false, error: 'invalid-booking' }, 400), request);
+    if (env.TURNSTILE_SECRET_KEY) {
+      const tokenValue = data.turnstileToken || data['cf-turnstile-response'];
+      const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ secret: env.TURNSTILE_SECRET_KEY, response: tokenValue || '', remoteip: request.headers.get('CF-Connecting-IP') || '' }) });
+      if (!(await result.json()).success) return withCors(json({ ok: false, error: 'turnstile-failed' }, 400), request);
+    }
+    let tags = data.tags || data.projectTags || [];
+    if (typeof tags === 'string') { try { tags = JSON.parse(tags); } catch { tags = tags.split(',').map((tag) => tag.trim()).filter(Boolean); } }
+    if (!Array.isArray(tags)) return withCors(json({ ok: false, error: 'invalid-tags' }, 400), request);
+    const token = await googleToken(env);
+    if (!token) return withCors(json({ ok: false, error: 'google-not-configured' }, 503), request);
+    const driveLinks = [];
+    for (const file of files) driveLinks.push(await uploadDrive(file, token, env.GOOGLE_DRIVE_FOLDER_ID));
+    const event = {
+      summary: `Senshac consultation — ${data.name.trim()}`,
+      description: [`Client: ${data.name.trim()} <${data.email}>`, `Project: ${tags.join(', ')}`, `Notes: ${data.notes || ''}`, ...driveLinks.map((link) => `File: ${link.url}`)].join('\n'),
+      start: { dateTime: localDateTime(data.date, data.time), timeZone: ZONE },
+      end: { dateTime: localDateTime(data.date, (() => { const [h, m] = data.time.split(':').map(Number); const total = h * 60 + m + SLOT_MINUTES; return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`; })()), timeZone: ZONE },
+      attendees: [{ email: data.email }, { email: 'ester@senshac.com' }],
+      conferenceData: { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: 'hangoutsMeet' } } },
+    };
+    const calendarUrl = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(env.GOOGLE_CALENDAR_ID || 'primary')}/events`);
+    calendarUrl.searchParams.set('conferenceDataVersion', '1');
+    calendarUrl.searchParams.set('sendUpdates', 'all');
+    const calendarResponse = await fetch(calendarUrl, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(event) });
+    const calendarEvent = await calendarResponse.json();
+    if (!calendarResponse.ok) throw new Error('Google Calendar booking failed');
+    const meetLink = calendarEvent.hangoutLink || calendarEvent.conferenceData?.entryPoints?.find((entry) => entry.entryPointType === 'video')?.uri || '';
+    if (env.RESEND_API_KEY) {
+      const emailResponse = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: env.CONSULTATION_FROM || 'Senshac <consultations@senshac.com>', to: [data.email], subject: 'Your Senshac consultation is booked', text: [`Hi ${data.name.trim()},`, `Your consultation is booked for ${data.date} at ${data.time} (${ZONE}).`, `Google Meet: ${meetLink}`, ...driveLinks.map((link) => `${link.name}: ${link.url}`)].join('\n\n') }) });
+      if (!emailResponse.ok) throw new Error('Confirmation email failed');
+    }
+    return withCors(json({ ok: true, meetLink, eventId: calendarEvent.id, driveLinks }), request);
+  } catch (error) { return withCors(json({ ok: false, error: error.message || 'booking-failed' }, 502), request); }
+}
