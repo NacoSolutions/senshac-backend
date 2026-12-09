@@ -29,7 +29,7 @@ function oauthPopupHtml(provider, status, content) {
 const corsOrigins = ['https://senshac.com'];
 function corsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+\.senshac-landing\.pages\.dev$/.test(origin);
+  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+\.senshac-frontend\.pages\.dev$/.test(origin);
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
 function withCors(response, request) {
@@ -143,7 +143,7 @@ async function handleMediaUpload(request, env) {
 async function prunePagesDeployments(env) {
   const token = env.CLOUDFLARE_API_TOKEN;
   const accountId = env.CLOUDFLARE_ACCOUNT_ID || '41d4ea19fb0990f630257332c927aedb';
-  const project = env.PAGES_PROJECT || 'senshac-landing';
+  const project = env.PAGES_PROJECT || 'senshac-frontend';
   if (!token) return { ok: false, error: 'missing-cloudflare-token' };
   const base = `https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/${project}`;
   const headers = { Authorization: `Bearer ${token}` };

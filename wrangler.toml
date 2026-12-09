@@ -11,7 +11,7 @@ bucket_name = "senshac-media-raw"
 crons = ["0 3 * * SUN", "0 15 * * *"]
 
 [vars]
-PAGES_PROJECT = "senshac-landing"
+PAGES_PROJECT = "senshac-frontend"
 MEDIA_RUNNER_REPO = "NacoSolutions/senshac-media-runner"
 # Secrets: CLOUDFLARE_API_TOKEN (DNS edit + Pages pruning), RESEND_API_KEY, CONTACT_EMAIL, optional CONTACT_FROM and TURNSTILE_SECRET_KEY.
 # Configure LALIGA_DNS_ZONE_ID, LALIGA_DNS_RECORD_ID, LALIGA_BLOCK_ENABLED=true, and exactly one DNS target value using `wrangler secret put` or vars.

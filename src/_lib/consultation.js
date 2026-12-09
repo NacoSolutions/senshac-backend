@@ -73,7 +73,7 @@ export async function onRequestOptions({ request }) {
 
 function corsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = origin === 'https://senshac.com' || /^https:\/\/[a-z0-9-]+\.senshac-landing\.pages\.dev$/.test(origin);
+  const allowed = origin === 'https://senshac.com' || /^https:\/\/[a-z0-9-]+\.senshac-frontend\.pages\.dev$/.test(origin);
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
 
