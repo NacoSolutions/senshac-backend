@@ -26,6 +26,37 @@ function oauthPopupHtml(provider, status, content) {
   </script></body></html>`;
 }
 
+const corsOrigins = ['https://senshac.com'];
+function corsHeaders(request) {
+  const origin = request.headers.get('Origin') || '';
+  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+\.senshac-landing\.pages\.dev$/.test(origin);
+  return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
+}
+function withCors(response, request) {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(corsHeaders(request))) headers.set(key, value);
+  return new Response(response.body, { status: response.status, headers });
+}
+async function handleInquiry(request, env) {
+  const path = new URL(request.url).pathname;
+  if (!['/api/inquiry', '/en/api/contact', '/es/api/contact', '/ca/api/contact'].includes(path)) return json({ ok: false, error: 'not-found' }, 404);
+  const lang = path.split('/')[1];
+  const module = path === '/api/inquiry' ? await import('./api/inquiry.js') : await import(`./${lang}/api/contact.js`);
+  const context = { request, env, params: { lang } };
+  if (request.method === 'OPTIONS') return withCors(module.onRequestOptions?.(context) || new Response(null, { status: 204 }), request);
+  const handler = module[`onRequest${request.method[0]}${request.method.slice(1).toLowerCase()}`] || module.onRequest;
+  return withCors(handler ? await handler(context) : json({ ok: false, error: 'method-not-allowed' }, 405), request);
+}
+async function changeoverLaLigaDns(env) {
+  if (!env.LALIGA_DNS_ZONE_ID || !env.LALIGA_DNS_RECORD_ID || env.LALIGA_BLOCK_ENABLED !== 'true') return { ok: true, skipped: true };
+  const token = env.CLOUDFLARE_API_TOKEN;
+  if (!token) return { ok: false, error: 'missing-cloudflare-token' };
+  const target = env.LALIGA_DNS_TARGET_PROXIED || env.LALIGA_DNS_TARGET_UNPROXIED;
+  if (!target) return { ok: false, error: 'missing-laliga-dns-target' };
+  const response = await fetch(`https://api.cloudflare.com/client/v4/zones/${env.LALIGA_DNS_ZONE_ID}/dns_records/${env.LALIGA_DNS_RECORD_ID}`, { method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ content: target, proxied: env.LALIGA_DNS_TARGET_PROXIED ? true : false }) });
+  return { ok: response.ok };
+}
+
 async function handleAuth(request, env) {
   const url = new URL(request.url);
   if (!env.GITHUB_CLIENT_ID) return new Response('GITHUB_CLIENT_ID not configured', { status: 503 });
@@ -135,8 +166,14 @@ async function prunePagesDeployments(env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (['/api/inquiry', '/en/api/contact', '/es/api/contact', '/ca/api/contact'].includes(url.pathname) && ['GET', 'POST', 'OPTIONS'].includes(request.method)) {
+      return handleInquiry(request, env);
+    }
     if (request.method === 'GET' && url.pathname === '/health') {
       return json({ ok: true, service: 'senshac-backend' });
+    }
+    if (request.method === 'OPTIONS' && ['/api/inquiry', '/en/api/contact', '/es/api/contact', '/ca/api/contact'].includes(url.pathname)) {
+      return withCors(new Response(null, { status: 204 }), request);
     }
     if (request.method === 'GET' && url.pathname === '/auth') {
       return handleAuth(request, env);
@@ -147,10 +184,16 @@ export default {
     if (request.method === 'POST' && url.pathname === '/api/media/upload') {
       return handleMediaUpload(request, env);
     }
+    if (['/en/contact', '/es/contact', '/ca/contact'].includes(url.pathname) && request.method === 'POST') {
+      const lang = url.pathname.split('/')[1];
+      const module = await import(`./${lang}/api/contact.js`);
+      return withCors(await module.onRequestPost({ request, env, params: { lang } }), request);
+    }
     return json({ ok: false, error: 'not-found' }, 404);
   },
 
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(prunePagesDeployments(env));
+    ctx.waitUntil(changeoverLaLigaDns(env));
   },
 };
