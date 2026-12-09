@@ -90,8 +90,10 @@ function activeBlockedIps(data) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.data)) return null;
   const blocked = new Set();
   for (const entry of data.data) {
-    if (!entry || typeof entry !== 'object' || !isIpv4(entry.ip)
-      || !Array.isArray(entry.stateChanges) || entry.stateChanges.length === 0) return null;
+    if (!entry || typeof entry !== 'object' || !isIpv4(entry.ip)) return null;
+    if (entry.stateChanges == null || entry.stateChanges === '') continue;
+    if (!Array.isArray(entry.stateChanges)) return null;
+    if (entry.stateChanges.length === 0) continue;
     const latest = entry.stateChanges[entry.stateChanges.length - 1];
     if (!latest || typeof latest.state !== 'boolean'
       || typeof latest.timestamp !== 'string' || !Number.isFinite(Date.parse(latest.timestamp))) return null;
@@ -112,13 +114,34 @@ async function applyDnsRecords(env, records) {
     const listed = await fetch(lookup, { headers });
     const data = await listed.json();
     if (!listed.ok || !data.success || !Array.isArray(data.result)) return { ok: false, error: 'dns-record-lookup-failed' };
-    const existing = data.result.find((item) => item.name === record.name);
-    const response = await fetch(existing ? `${base}/${existing.id}` : base, {
-      method: existing ? 'PUT' : 'POST', headers,
+    const managedTypes = new Set(['A', 'CNAME']);
+    const matching = data.result.find((item) => item.name === record.name && item.type === record.type);
+    const conflicting = data.result.filter((item) => item.name === record.name
+      && item.type !== record.type && managedTypes.has(item.type));
+    for (const existing of conflicting) {
+      const deleted = await fetch(`${base}/${existing.id}`, { method: 'DELETE', headers });
+      let deleteResult;
+      try { deleteResult = await deleted.json(); } catch { deleteResult = null; }
+      if (!deleted.ok || (deleteResult && !deleteResult.success)) {
+        return { ok: false, error: `dns-record-delete-failed:${record.name}:${existing.type}` };
+      }
+    }
+    if (matching) {
+      const response = await fetch(`${base}/${matching.id}`, {
+        method: 'PUT', headers, body: JSON.stringify(record),
+      });
+      let result;
+      try { result = await response.json(); } catch { result = null; }
+      if (!response.ok || !result?.success) return { ok: false, error: `dns-record-update-failed:${record.name}` };
+      continue;
+    }
+    const response = await fetch(base, {
+      method: 'POST', headers,
       body: JSON.stringify(record),
     });
-    const result = await response.json();
-    if (!response.ok || !result.success) return { ok: false, error: 'dns-record-update-failed' };
+    let result;
+    try { result = await response.json(); } catch { result = null; }
+    if (!response.ok || !result?.success) return { ok: false, error: `dns-record-create-failed:${record.name}` };
   }
   return { ok: true };
 }
