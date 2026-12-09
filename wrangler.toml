@@ -8,7 +8,7 @@ binding = "MEDIA_RAW"
 bucket_name = "senshac-media-raw"
 
 [triggers]
-crons = ["0 3 * * 0"]
+crons = ["0 3 * * SUN"]
 
 [vars]
 PAGES_PROJECT = "senshac-landing"
