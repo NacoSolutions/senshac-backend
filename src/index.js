@@ -96,6 +96,13 @@ async function handleCallback(request, env) {
     { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
   );
 }
+async function handleConsultation(request, env) {
+  const module = await import('./_lib/consultation.js');
+  const context = { request, env };
+  if (request.method === 'OPTIONS') return module.onRequestOptions(context);
+  const handler = module[`onRequest${request.method[0]}${request.method.slice(1).toLowerCase()}`];
+  return handler ? handler(context) : json({ ok: false, error: 'method-not-allowed' }, 405);
+}
 
 async function handleMediaUpload(request, env) {
   const auth = request.headers.get('Authorization') || '';
@@ -166,6 +173,9 @@ async function prunePagesDeployments(env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (['/api/consultation', '/api/consultation/availability'].includes(url.pathname) && ['GET', 'POST', 'OPTIONS'].includes(request.method)) {
+      return handleConsultation(request, env);
+    }
     if (['/api/inquiry', '/en/api/contact', '/es/api/contact', '/ca/api/contact'].includes(url.pathname) && ['GET', 'POST', 'OPTIONS'].includes(request.method)) {
       return handleInquiry(request, env);
     }
