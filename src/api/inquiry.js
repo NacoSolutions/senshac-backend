@@ -1,9 +1,10 @@
 import { AGENT_INQUIRY_LANGS, AGENT_INQUIRY_LIMITS, AGENT_INQUIRY_MODES, buildCalcomPrefillUrl, DEFAULT_BOOKING_URL, resolveAllConsultationBookingUrls, resolveConsultationBookingUrl, validateAgentInquiryJson } from "../_lib/agent-inquiry.mjs";
 import { sendGoogleMail } from "../_lib/google-mail.js";
+import { environmentName, environmentValue } from "../_lib/environment.js";
 import { SITE_CONTACT } from "../_lib/inquiry-config.js";
 
 const MAX_BODY_BYTES = 16384;
-const CORS_ORIGINS = new Set(["https://dev.senshac-frontend.pages.dev", "https://senshac.com"]);
+const CORS_ORIGINS = new Set(["https://dev.senshac-frontend.pages.dev", "https://dev.senshac.com", "https://senshac.com"]);
 function corsHeaders(request) {
   const origin = request?.headers.get("Origin") || "";
   return CORS_ORIGINS.has(origin) ? { "Access-Control-Allow-Origin": origin, "Vary": "Origin", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type" } : {};
@@ -34,8 +35,10 @@ export async function onRequestPost({ request, env }) {
   const result = validateAgentInquiryJson(payload);
   if (!result.ok) return json({ ok: false, error: result.error, ...(result.field ? { field: result.field } : {}) }, 400);
   const { data } = result;
-  const to = env.CONTACT_EMAIL?.trim();
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN || !to) return json({ ok: false, error: "delivery-unavailable", missing: [...(!env.GOOGLE_CLIENT_ID ? ["GOOGLE_CLIENT_ID"] : []), ...(!env.GOOGLE_CLIENT_SECRET ? ["GOOGLE_CLIENT_SECRET"] : []), ...(!env.GOOGLE_REFRESH_TOKEN ? ["GOOGLE_REFRESH_TOKEN"] : []), ...(!to ? ["CONTACT_EMAIL"] : [])] }, 503, {}, request);
+  const to = environmentValue(env, "CONTACT_EMAIL")?.trim();
+  const missing = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN", "CONTACT_EMAIL"]
+    .filter((name) => !environmentValue(env, name)?.trim()).map((name) => environmentName(env, name));
+  if (missing.length) return json({ ok: false, error: "delivery-unavailable", missing }, 503, {}, request);
   const lines = ["New agent JSON inquiry from senshac.com (/api/inquiry)", `Mode: ${data.mode}`, `Name: ${data.name}`, `Email: ${data.email}`, `Company: ${data.company || "Not provided"}`, `Phone: ${data.phone || "Not provided"}`, `Language: ${data.lang}`, ...(data.situation ? [`Business situation: ${data.situation}`] : []), ...(data.service ? [`Desired service: ${data.service}`] : []), ...(data.agentName ? [`Agent: ${data.agentName}`] : []), "", "Message:", data.message];
   let id = null;
   try {
