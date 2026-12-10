@@ -26,10 +26,10 @@ function oauthPopupHtml(provider, status, content) {
   </script></body></html>`;
 }
 
-const corsOrigins = ['https://senshac.com'];
+const corsOrigins = ['https://senshac.com', 'https://senshac-frontend.pages.dev'];
 function corsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9-]+\.senshac-frontend\.pages\.dev$/.test(origin);
+  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.senshac-frontend\.pages\.dev$/.test(origin);
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
 function withCors(response, request) {
@@ -312,9 +312,10 @@ export default {
     if (request.method === 'POST' && url.pathname === '/api/media/upload') {
       return handleMediaUpload(request, env);
     }
-    if (['/en/contact', '/es/contact', '/ca/contact'].includes(url.pathname) && request.method === 'POST') {
+    if (['/en/contact', '/es/contact', '/ca/contact'].includes(url.pathname) && ['POST', 'OPTIONS'].includes(request.method)) {
       const lang = url.pathname.split('/')[1];
       const module = await import(`./${lang}/api/contact.js`);
+      if (request.method === 'OPTIONS') return withCors(new Response(null, { status: 204 }), request);
       return withCors(await module.onRequestPost({ request, env, params: { lang } }), request);
     }
     return json({ ok: false, error: 'not-found' }, 404);
