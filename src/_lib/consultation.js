@@ -30,6 +30,36 @@ function localDateTime(date, time) {
   return `${date}T${time}:00`;
 }
 
+function madridDateTime(date, time) {
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  const target = Date.UTC(year, month - 1, day, hour, minute);
+  let instant = target;
+  for (let i = 0; i < 3; i += 1) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(instant));
+    const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+    const represented = Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day), Number(values.hour), Number(values.minute));
+    instant += target - represented;
+  }
+  return instant;
+}
+
+const GOOGLE_CALENDAR_ERROR_CODES = new Set([
+  'accessNotConfigured', 'authError', 'backendError', 'calendarNotFound', 'dailyLimitExceeded',
+  'forbiddenForNonOrganizer', 'insufficientPermissions', 'internalError', 'invalid', 'invalidCredentials',
+  'invalidParameter', 'notFound', 'rateLimitExceeded', 'quotaExceeded', 'required', 'serviceUnavailable',
+  'userRateLimitExceeded', 'domainPolicy', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'UNAUTHENTICATED',
+  'INVALID_ARGUMENT', 'NOT_FOUND', 'FAILED_PRECONDITION', 'INTERNAL', 'UNAVAILABLE',
+]);
+
+function googleErrorReason(data) {
+  const reason = data?.error?.errors?.[0]?.reason || data?.error?.status || data?.error?.reason;
+  return typeof reason === 'string' && GOOGLE_CALENDAR_ERROR_CODES.has(reason) ? reason : 'UNKNOWN';
+}
+
 async function availability(date, env) {
   const slots = slotsFor(date);
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN) return slots;
