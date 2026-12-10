@@ -26,10 +26,10 @@ function oauthPopupHtml(provider, status, content) {
   </script></body></html>`;
 }
 
-const corsOrigins = ['https://senshac.com', 'https://senshac-frontend.pages.dev'];
+const corsOrigins = new Set(['https://senshac.com', 'https://dev.senshac-frontend.pages.dev']);
 function corsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.senshac-frontend\.pages\.dev$/.test(origin);
+  const allowed = corsOrigins.has(origin);
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
 function withCors(response, request) {
