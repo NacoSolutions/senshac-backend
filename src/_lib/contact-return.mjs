@@ -34,7 +34,8 @@ export function safeContactReturnUrl(request, lang, fallback = `/${lang}/contact
         allowedPaths.has(candidate.pathname) &&
         (headerName !== "Origin" || candidate.pathname === "/")
       ) {
-        return new URL(`${candidate.pathname}${candidate.search}`, requestOrigin);
+        const targetOrigin = candidate.origin === requestOrigin ? requestOrigin : candidate.origin;
+        return new URL(`${candidate.pathname}${candidate.search}`, targetOrigin);
       }
     } catch {
       // Invalid browser metadata falls back to the localized contact page.
