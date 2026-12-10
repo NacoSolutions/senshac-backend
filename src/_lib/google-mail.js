@@ -1,3 +1,5 @@
+import { environmentValue } from "./environment.js";
+
 function encodeBase64(bytes) {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -19,15 +21,16 @@ function safeHeader(value) {
 }
 
 export async function sendGoogleMail(env, { to, replyTo, subject, text, attachments = [] }) {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN || !to) return null;
+  const credentials = googleCredentials(env);
+  if (!credentials.clientId || !credentials.clientSecret || !credentials.refreshToken || !to) return null;
 
   const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: env.GOOGLE_CLIENT_ID,
-      client_secret: env.GOOGLE_CLIENT_SECRET,
-      refresh_token: env.GOOGLE_REFRESH_TOKEN,
+      client_id: credentials.clientId,
+      client_secret: credentials.clientSecret,
+      refresh_token: credentials.refreshToken,
       grant_type: "refresh_token",
     }),
   });
@@ -67,4 +70,12 @@ export async function sendGoogleMail(env, { to, replyTo, subject, text, attachme
     headers: { Authorization: `Bearer ${tokenData.access_token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ raw }),
   });
+}
+
+export function googleCredentials(env) {
+  return {
+    clientId: environmentValue(env, "GOOGLE_CLIENT_ID"),
+    clientSecret: environmentValue(env, "GOOGLE_CLIENT_SECRET"),
+    refreshToken: environmentValue(env, "GOOGLE_REFRESH_TOKEN"),
+  };
 }

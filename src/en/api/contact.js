@@ -1,12 +1,13 @@
 import { parseBoundedFormData, validateConsultationPayload, validateDirectContactPayload, validateInquiryPayload } from "../../_lib/inquiry-contract.mjs";
 import { sendGoogleMail } from "../../_lib/google-mail.js";
+import { environmentValue } from "../../_lib/environment.js";
 import { safeContactReturnUrl } from "../../_lib/contact-return.mjs";
 import { INQUIRY_PATHS } from "../../_lib/inquiry-config.js";
 
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
 
 async function verifyTurnstile(token, ip, env) {
-  const secret = env.TURNSTILE_SECRET_KEY;
+  const secret = environmentValue(env, "TURNSTILE_SECRET_KEY");
   if (!secret) return env.ALLOW_UNVERIFIED_TURNSTILE === "true";
   if (!token) return false;
   try {
@@ -20,7 +21,7 @@ async function verifyTurnstile(token, ip, env) {
 }
 
 function sendEmail(env, { reply_to, subject, text, attachments }) {
-  return sendGoogleMail(env, { to: env.CONTACT_EMAIL?.trim(), replyTo: reply_to, subject, text, attachments });
+  return sendGoogleMail(env, { to: environmentValue(env, "CONTACT_EMAIL")?.trim(), replyTo: reply_to, subject, text, attachments });
 }
 
 export async function onRequestPost({ request, params, env }) {
