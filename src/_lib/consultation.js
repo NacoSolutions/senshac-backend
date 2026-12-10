@@ -64,17 +64,20 @@ async function availability(date, env) {
   const slots = slotsFor(date);
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN) return slots;
   const token = await googleToken(env);
-  const start = `${date}T00:00:00`;
-  const end = `${date}T23:59:59`;
+  const start = new Date(madridDateTime(date, '00:00')).toISOString();
+  const end = new Date(madridDateTime(date, '23:59')).toISOString();
   const response = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ timeMin: `${start}+02:00`, timeMax: `${end}+02:00`, timeZone: ZONE, items: [{ id: env.GOOGLE_CALENDAR_ID || 'primary' }] }),
+    body: JSON.stringify({ timeMin: start, timeMax: end, timeZone: ZONE, items: [{ id: env.GOOGLE_CALENDAR_ID || 'primary' }] }),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error('Google Calendar availability failed');
+  if (!response.ok) {
+    console.error('Google Calendar availability failed', { status: response.status, reason: googleErrorReason(data) });
+    throw new Error('Google Calendar availability failed');
+  }
   const busy = data.calendars?.[env.GOOGLE_CALENDAR_ID || 'primary']?.busy || [];
   return slots.filter((time) => {
-    const begin = new Date(`${localDateTime(date, time)}+02:00`).getTime();
+    const begin = madridDateTime(date, time);
     const finish = begin + SLOT_MINUTES * 60_000;
     return busy.every(({ start: from, end: to }) => finish <= Date.parse(from) || begin >= Date.parse(to));
   });
