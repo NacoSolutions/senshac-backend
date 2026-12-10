@@ -1,3 +1,5 @@
+import { sendGoogleMail } from './google-mail.js';
+
 const ZONE = 'Europe/Madrid';
 const SLOT_MINUTES = 90;
 const TIMES = ['09:30', '11:30', '13:30', '15:30', '16:30'];
@@ -106,7 +108,7 @@ export async function onRequestOptions({ request }) {
 
 function corsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = origin === 'https://senshac.com' || /^https:\/\/[a-z0-9-]+\.senshac-frontend\.pages\.dev$/.test(origin);
+  const allowed = origin === 'https://senshac.com' || origin === 'https://dev.senshac-frontend.pages.dev';
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
 
@@ -157,10 +159,8 @@ export async function onRequestPost({ request, env }) {
     const calendarEvent = await calendarResponse.json();
     if (!calendarResponse.ok) throw new Error('Google Calendar booking failed');
     const meetLink = calendarEvent.hangoutLink || calendarEvent.conferenceData?.entryPoints?.find((entry) => entry.entryPointType === 'video')?.uri || '';
-    if (env.RESEND_API_KEY) {
-      const emailResponse = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: env.CONSULTATION_FROM || 'Senshac <consultations@senshac.com>', to: [data.email], subject: 'Your Senshac consultation is booked', text: [`Hi ${data.name.trim()},`, `Your consultation is booked for ${data.date} at ${data.time} (${ZONE}).`, `Google Meet: ${meetLink}`, ...driveLinks.map((link) => `${link.name}: ${link.url}`)].join('\n\n') }) });
-      if (!emailResponse.ok) throw new Error('Confirmation email failed');
-    }
+    const emailResponse = await sendGoogleMail(env, { to: data.email, subject: 'Your Senshac consultation is booked', text: [`Hi ${data.name.trim()},`, `Your consultation is booked for ${data.date} at ${data.time} (${ZONE}).`, `Google Meet: ${meetLink}`, ...driveLinks.map((link) => `${link.name}: ${link.url}`)].join('\n\n') });
+    if (!emailResponse?.ok) throw new Error('Confirmation email unavailable');
     return withCors(json({ ok: true, meetLink, eventId: calendarEvent.id, driveLinks }), request);
   } catch (error) { return withCors(json({ ok: false, error: error.message || 'booking-failed' }, 502), request); }
 }

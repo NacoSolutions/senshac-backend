@@ -19,3 +19,6 @@ binding = "LALIGA_STATE"
 id = "e636c559e45e4b8e8a12f8d03d753434"
 
 # CLOUDFLARE_API_TOKEN must be configured as a Worker secret with DNS edit and Pages deployment permissions.
+
+[previews.vars]
+APP_ENV = "development"

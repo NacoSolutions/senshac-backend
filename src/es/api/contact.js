@@ -1,10 +1,9 @@
 import { parseBoundedFormData, validateConsultationPayload, validateDirectContactPayload, validateInquiryPayload } from "../../_lib/inquiry-contract.mjs";
-import { resolveContactRecipient } from "../../_lib/contact-recipient.mjs";
+import { sendGoogleMail } from "../../_lib/google-mail.js";
 import { safeContactReturnUrl } from "../../_lib/contact-return.mjs";
 import { INQUIRY_PATHS } from "../../_lib/inquiry-config.js";
 
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
-const DEFAULT_FROM = "Senshac Web <noreply@senshac.com>";
 
 async function verifyTurnstile(token, ip, env) {
   const secret = env.TURNSTILE_SECRET_KEY;
@@ -20,17 +19,8 @@ async function verifyTurnstile(token, ip, env) {
   } catch { return false; }
 }
 
-function encodeBase64(bytes) {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
-}
-
 function sendEmail(env, { reply_to, subject, text, attachments }) {
-  const apiKey = env.RESEND_API_KEY;
-  const to = resolveContactRecipient(env.CONTACT_EMAIL);
-  if (!apiKey || !to) return Promise.resolve(null);
-  return fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body: JSON.stringify({ from: env.CONTACT_FROM?.trim() || DEFAULT_FROM, to, reply_to, subject, text, ...(attachments?.length ? { attachments } : {}) }) });
+  return sendGoogleMail(env, { to: env.CONTACT_EMAIL?.trim(), replyTo: reply_to, subject, text, attachments });
 }
 
 export async function onRequestPost({ request, params, env }) {
@@ -59,7 +49,7 @@ export async function onRequestPost({ request, params, env }) {
       const v = await validateConsultationPayload(form);
       if (!v.ok) return redirect(v.error === "invalid-file" ? "invalidFile" : v.error === "invalid-email" ? "invalidEmail" : "missingFields");
       if (!(await verifyTurnstile(token, request.headers.get("CF-Connecting-IP"), env))) return redirect("turnstileFailed");
-      const response = await sendEmail(env, { reply_to: v.email, subject: `Consultoría Estratégica: ${v.name}`, text: ["New Strategic Consultation brief from senshac.com", `Name: ${v.name}`, `Company: ${v.company || "Not provided"}`, `Email: ${v.email}`, `Phone: ${v.phone || "Not provided"}`, `Business & main concerns: ${v.message}`, `Language: ${lang}`].join("\n"), attachments: v.files.map(f => ({ filename: f.name, content: encodeBase64(f.bytes) })) });
+      const response = await sendEmail(env, { reply_to: v.email, subject: `Consultoría Estratégica: ${v.name}`, text: ["New Strategic Consultation brief from senshac.com", `Name: ${v.name}`, `Company: ${v.company || "Not provided"}`, `Email: ${v.email}`, `Phone: ${v.phone || "Not provided"}`, `Business & main concerns: ${v.message}`, `Language: ${lang}`].join("\n"), attachments: v.files });
       if (!response) return new Response("Contact delivery unavailable", { status: 503 });
       return redirect(response.ok ? undefined : "error", response.ok);
     }
