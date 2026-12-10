@@ -43,9 +43,19 @@ test('uses trusted cross-origin referer path and preserves its query', () => {
     headers: { Referer: 'https://feature-branch.senshac-frontend.pages.dev/en/contact/guided/?situation=growth&service=integral&keep=1' },
   });
   const url = safeContactReturnUrl(request, 'en');
-  assert.equal(url.origin, 'https://api.senshac.com');
+  assert.equal(url.origin, 'https://feature-branch.senshac-frontend.pages.dev');
   assert.equal(url.pathname, '/en/contact/guided/');
   assert.equal(url.search, '?situation=growth&service=integral&keep=1');
+});
+
+test('uses the bare Pages production origin for direct contact returns', () => {
+  const request = new Request(backendUrl, {
+    headers: { Referer: 'https://senshac-frontend.pages.dev/en/contact?mode=direct&source=pages' },
+  });
+  const url = safeContactReturnUrl(request, 'en');
+  assert.equal(url.origin, 'https://senshac-frontend.pages.dev');
+  assert.equal(url.pathname, '/en/contact');
+  assert.equal(url.search, '?mode=direct&source=pages');
 });
 
 test('keeps same-origin return behavior', () => {
@@ -60,7 +70,7 @@ test('only uses Origin when it names an allowed localized path root', () => {
   const request = new Request(backendUrl, {
     headers: { Origin: 'https://senshac.com/en/contact', Referer: 'https://senshac.com/en/contact?mode=direct' },
   });
-  assert.equal(safeContactReturnUrl(request, 'en').href, 'https://api.senshac.com/en/contact?mode=direct');
+  assert.equal(safeContactReturnUrl(request, 'en').href, 'https://senshac.com/en/contact?mode=direct');
 });
 
 test('contact preflight allows bare Pages production origin and previews', async () => {
