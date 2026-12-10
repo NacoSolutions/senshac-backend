@@ -1,5 +1,6 @@
 import { parseBoundedFormData, validateConsultationPayload, validateDirectContactPayload, validateInquiryPayload } from "../../_lib/inquiry-contract.mjs";
 import { resolveContactRecipient } from "../../_lib/contact-recipient.mjs";
+import { safeContactReturnUrl } from "../../_lib/contact-return.mjs";
 import { INQUIRY_PATHS } from "../../_lib/inquiry-config.js";
 
 const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
@@ -32,18 +33,9 @@ function sendEmail(env, { reply_to, subject, text, attachments }) {
   return fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body: JSON.stringify({ from: env.CONTACT_FROM?.trim() || DEFAULT_FROM, to, reply_to, subject, text, ...(attachments?.length ? { attachments } : {}) }) });
 }
 
-function safeReturnUrl(request, lang, fallback = `/${lang}/contact`) {
-  const origin = new URL(request.url).origin;
-  const allowed = new Set([`/${lang}/contact`, `/${lang}/consultation`, `/${lang}/methods/consultation`]);
-  try {
-    const ref = new URL(request.headers.get("Referer"));
-    return ref.origin === origin && allowed.has(ref.pathname) ? ref : new URL(fallback, origin);
-  } catch { return new URL(fallback, origin); }
-}
-
 export async function onRequestPost({ request, params, env }) {
   const lang = ["es", "ca", "en"].includes(params.lang) ? params.lang : "es";
-  let returnUrl = safeReturnUrl(request, lang);
+  let returnUrl = safeContactReturnUrl(request, lang);
   const redirect = (error, success = false, situation, service) => {
     returnUrl.searchParams.delete("contact_error");
     returnUrl.searchParams.delete("contact_success");
@@ -63,7 +55,7 @@ export async function onRequestPost({ request, params, env }) {
     const token = String(form.get("cf-turnstile-response") || "").trim();
     const mode = String(form.get("mode") || "").trim();
     if (mode === "consultation") {
-      returnUrl = safeReturnUrl(request, lang, `/${lang}/consultation`);
+      returnUrl = safeContactReturnUrl(request, lang, `/${lang}/consultation`);
       const v = await validateConsultationPayload(form);
       if (!v.ok) return redirect(v.error === "invalid-file" ? "invalidFile" : v.error === "invalid-email" ? "invalidEmail" : "missingFields");
       if (!(await verifyTurnstile(token, request.headers.get("CF-Connecting-IP"), env))) return redirect("turnstileFailed");
