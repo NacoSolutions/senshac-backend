@@ -30,21 +30,54 @@ function localDateTime(date, time) {
   return `${date}T${time}:00`;
 }
 
+function madridDateTime(date, time) {
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = time.split(':').map(Number);
+  const target = Date.UTC(year, month - 1, day, hour, minute);
+  let instant = target;
+  for (let i = 0; i < 3; i += 1) {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(instant));
+    const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+    const represented = Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day), Number(values.hour), Number(values.minute));
+    instant += target - represented;
+  }
+  return instant;
+}
+
+const GOOGLE_CALENDAR_ERROR_CODES = new Set([
+  'accessNotConfigured', 'authError', 'backendError', 'calendarNotFound', 'dailyLimitExceeded',
+  'forbiddenForNonOrganizer', 'insufficientPermissions', 'internalError', 'invalid', 'invalidCredentials',
+  'invalidParameter', 'notFound', 'rateLimitExceeded', 'quotaExceeded', 'required', 'serviceUnavailable',
+  'userRateLimitExceeded', 'domainPolicy', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'UNAUTHENTICATED',
+  'INVALID_ARGUMENT', 'NOT_FOUND', 'FAILED_PRECONDITION', 'INTERNAL', 'UNAVAILABLE',
+]);
+
+function googleErrorReason(data) {
+  const reason = data?.error?.errors?.[0]?.reason || data?.error?.status || data?.error?.reason;
+  return typeof reason === 'string' && GOOGLE_CALENDAR_ERROR_CODES.has(reason) ? reason : 'UNKNOWN';
+}
+
 async function availability(date, env) {
   const slots = slotsFor(date);
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN) return slots;
   const token = await googleToken(env);
-  const start = `${date}T00:00:00`;
-  const end = `${date}T23:59:59`;
+  const start = new Date(madridDateTime(date, '00:00')).toISOString();
+  const end = new Date(madridDateTime(date, '23:59')).toISOString();
   const response = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ timeMin: `${start}+02:00`, timeMax: `${end}+02:00`, timeZone: ZONE, items: [{ id: env.GOOGLE_CALENDAR_ID || 'primary' }] }),
+    body: JSON.stringify({ timeMin: start, timeMax: end, timeZone: ZONE, items: [{ id: env.GOOGLE_CALENDAR_ID || 'primary' }] }),
   });
   const data = await response.json();
-  if (!response.ok) throw new Error('Google Calendar availability failed');
+  if (!response.ok) {
+    console.error('Google Calendar availability failed', { status: response.status, reason: googleErrorReason(data) });
+    throw new Error('Google Calendar availability failed');
+  }
   const busy = data.calendars?.[env.GOOGLE_CALENDAR_ID || 'primary']?.busy || [];
   return slots.filter((time) => {
-    const begin = new Date(`${localDateTime(date, time)}+02:00`).getTime();
+    const begin = madridDateTime(date, time);
     const finish = begin + SLOT_MINUTES * 60_000;
     return busy.every(({ start: from, end: to }) => finish <= Date.parse(from) || begin >= Date.parse(to));
   });
