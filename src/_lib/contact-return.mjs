@@ -1,11 +1,15 @@
 const PRODUCTION_PAGES_ORIGIN = "https://senshac-frontend.pages.dev";
-const TRUSTED_ORIGINS = new Set(["https://senshac.com", PRODUCTION_PAGES_ORIGIN]);
-const TRUSTED_PREVIEW_ORIGIN = /^https:\/\/(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+senshac-frontend\.pages\.dev$/;
+const TRUSTED_ORIGINS = new Set([
+	"https://senshac.com",
+	"https://dev.senshac.com",
+	"https://dev.senshac-frontend.pages.dev",
+	PRODUCTION_PAGES_ORIGIN,
+]);
 
 export function isTrustedContactOrigin(value) {
   try {
     const url = new URL(value);
-    return url.origin === value && (TRUSTED_ORIGINS.has(url.origin) || TRUSTED_PREVIEW_ORIGIN.test(url.origin));
+    return url.origin === value && TRUSTED_ORIGINS.has(url.origin);
   } catch {
     return false;
   }
