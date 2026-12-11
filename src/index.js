@@ -1,3 +1,5 @@
+import { environmentValue } from './_lib/environment.js';
+
 function json(body, status = 200) {
   return new Response(JSON.stringify(body, null, 2), {
     status,
@@ -26,10 +28,10 @@ function oauthPopupHtml(provider, status, content) {
   </script></body></html>`;
 }
 
-const corsOrigins = ['https://senshac.com', 'https://senshac-frontend.pages.dev'];
+const corsOrigins = new Set(['https://senshac.com', 'https://dev.senshac.com', 'https://dev.senshac-frontend.pages.dev']);
 function corsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.senshac-frontend\.pages\.dev$/.test(origin);
+  const allowed = corsOrigins.has(origin);
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
 function withCors(response, request) {
@@ -177,10 +179,11 @@ async function changeoverLaLigaDns(env) {
 
 async function handleAuth(request, env) {
   const url = new URL(request.url);
-  if (!env.GITHUB_CLIENT_ID) return new Response('GITHUB_CLIENT_ID not configured', { status: 503 });
+  const clientId = environmentValue(env, 'GITHUB_CLIENT_ID');
+  if (!clientId) return new Response('GitHub OAuth client not configured', { status: 503 });
   const redirectUri = `${url.origin}/callback`;
   const authUrl = new URL('https://github.com/login/oauth/authorize');
-  authUrl.searchParams.set('client_id', env.GITHUB_CLIENT_ID);
+  authUrl.searchParams.set('client_id', clientId);
   authUrl.searchParams.set('redirect_uri', redirectUri);
   authUrl.searchParams.set('scope', 'repo,user');
   return Response.redirect(authUrl.toString(), 302);
@@ -190,15 +193,17 @@ async function handleCallback(request, env) {
   const url = new URL(request.url);
   const code = url.searchParams.get('code');
   if (!code) return new Response('Missing OAuth code', { status: 400 });
-  if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
+  const clientId = environmentValue(env, 'GITHUB_CLIENT_ID');
+  const clientSecret = environmentValue(env, 'GITHUB_CLIENT_SECRET');
+  if (!clientId || !clientSecret) {
     return new Response('GitHub OAuth secrets not configured', { status: 503 });
   }
   const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      client_id: env.GITHUB_CLIENT_ID,
-      client_secret: env.GITHUB_CLIENT_SECRET,
+      client_id: clientId,
+      client_secret: clientSecret,
       code,
     }),
   });

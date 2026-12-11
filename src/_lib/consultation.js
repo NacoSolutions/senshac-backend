@@ -1,3 +1,6 @@
+import { environmentValue } from './environment.js';
+import { googleCredentials, sendGoogleMail } from './google-mail.js';
+
 const ZONE = 'Europe/Madrid';
 const SLOT_MINUTES = 90;
 const TIMES = ['09:30', '11:30', '13:30', '15:30', '16:30'];
@@ -16,10 +19,11 @@ function slotsFor(date) {
 }
 
 async function googleToken(env) {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN) return null;
+  const credentials = googleCredentials(env);
+  if (!credentials.clientId || !credentials.clientSecret || !credentials.refreshToken) return null;
   const response = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, refresh_token: env.GOOGLE_REFRESH_TOKEN, grant_type: 'refresh_token' }),
+    body: new URLSearchParams({ client_id: credentials.clientId, client_secret: credentials.clientSecret, refresh_token: credentials.refreshToken, grant_type: 'refresh_token' }),
   });
   const data = await response.json();
   if (!response.ok || !data.access_token) throw new Error('Google authentication failed');
@@ -62,20 +66,22 @@ function googleErrorReason(data) {
 
 async function availability(date, env) {
   const slots = slotsFor(date);
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.GOOGLE_REFRESH_TOKEN) return slots;
+  const credentials = googleCredentials(env);
+  if (!credentials.clientId || !credentials.clientSecret || !credentials.refreshToken) return slots;
   const token = await googleToken(env);
   const start = new Date(madridDateTime(date, '00:00')).toISOString();
   const end = new Date(madridDateTime(date, '23:59')).toISOString();
   const response = await fetch('https://www.googleapis.com/calendar/v3/freeBusy', {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ timeMin: start, timeMax: end, timeZone: ZONE, items: [{ id: env.GOOGLE_CALENDAR_ID || 'primary' }] }),
+    body: JSON.stringify({ timeMin: start, timeMax: end, timeZone: ZONE, items: [{ id: environmentValue(env, 'GOOGLE_CALENDAR_ID') || 'primary' }] }),
   });
   const data = await response.json();
   if (!response.ok) {
     console.error('Google Calendar availability failed', { status: response.status, reason: googleErrorReason(data) });
     throw new Error('Google Calendar availability failed');
   }
-  const busy = data.calendars?.[env.GOOGLE_CALENDAR_ID || 'primary']?.busy || [];
+  const calendarId = environmentValue(env, 'GOOGLE_CALENDAR_ID') || 'primary';
+  const busy = data.calendars?.[calendarId]?.busy || [];
   return slots.filter((time) => {
     const begin = madridDateTime(date, time);
     const finish = begin + SLOT_MINUTES * 60_000;
@@ -106,7 +112,7 @@ export async function onRequestOptions({ request }) {
 
 function corsHeaders(request) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = origin === 'https://senshac.com' || /^https:\/\/[a-z0-9-]+\.senshac-frontend\.pages\.dev$/.test(origin);
+  const allowed = ['https://senshac.com', 'https://dev.senshac.com', 'https://dev.senshac-frontend.pages.dev'].includes(origin);
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
 
@@ -141,26 +147,28 @@ export async function onRequestPost({ request, env }) {
     const token = await googleToken(env);
     if (!token) return withCors(json({ ok: false, error: 'google-not-configured' }, 503), request);
     const driveLinks = [];
-    for (const file of files) driveLinks.push(await uploadDrive(file, token, env.GOOGLE_DRIVE_FOLDER_ID));
+    for (const file of files) driveLinks.push(await uploadDrive(file, token, environmentValue(env, 'GOOGLE_DRIVE_FOLDER_ID')));
+    const ownerEmail = environmentValue(env, 'CONSULTATION_OWNER_EMAIL')
+      || (env.APP_ENV === 'development' ? environmentValue(env, 'CONTACT_EMAIL') : 'ester@senshac.com');
+    const attendees = [...new Set([data.email, ownerEmail].filter(Boolean))].map((email) => ({ email }));
     const event = {
       summary: `Senshac consultation — ${data.name.trim()}`,
       description: [`Client: ${data.name.trim()} <${data.email}>`, `Project: ${tags.join(', ')}`, `Notes: ${data.notes || ''}`, ...driveLinks.map((link) => `File: ${link.url}`)].join('\n'),
       start: { dateTime: localDateTime(data.date, data.time), timeZone: ZONE },
       end: { dateTime: localDateTime(data.date, (() => { const [h, m] = data.time.split(':').map(Number); const total = h * 60 + m + SLOT_MINUTES; return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`; })()), timeZone: ZONE },
-      attendees: [{ email: data.email }, { email: 'ester@senshac.com' }],
+      attendees,
       conferenceData: { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: 'hangoutsMeet' } } },
     };
-    const calendarUrl = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(env.GOOGLE_CALENDAR_ID || 'primary')}/events`);
+    const calendarId = environmentValue(env, 'GOOGLE_CALENDAR_ID') || 'primary';
+    const calendarUrl = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
     calendarUrl.searchParams.set('conferenceDataVersion', '1');
     calendarUrl.searchParams.set('sendUpdates', 'all');
     const calendarResponse = await fetch(calendarUrl, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(event) });
     const calendarEvent = await calendarResponse.json();
     if (!calendarResponse.ok) throw new Error('Google Calendar booking failed');
     const meetLink = calendarEvent.hangoutLink || calendarEvent.conferenceData?.entryPoints?.find((entry) => entry.entryPointType === 'video')?.uri || '';
-    if (env.RESEND_API_KEY) {
-      const emailResponse = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: env.CONSULTATION_FROM || 'Senshac <consultations@senshac.com>', to: [data.email], subject: 'Your Senshac consultation is booked', text: [`Hi ${data.name.trim()},`, `Your consultation is booked for ${data.date} at ${data.time} (${ZONE}).`, `Google Meet: ${meetLink}`, ...driveLinks.map((link) => `${link.name}: ${link.url}`)].join('\n\n') }) });
-      if (!emailResponse.ok) throw new Error('Confirmation email failed');
-    }
+    const emailResponse = await sendGoogleMail(env, { to: data.email, subject: 'Your Senshac consultation is booked', text: [`Hi ${data.name.trim()},`, `Your consultation is booked for ${data.date} at ${data.time} (${ZONE}).`, `Google Meet: ${meetLink}`, ...driveLinks.map((link) => `${link.name}: ${link.url}`)].join('\n\n') });
+    if (!emailResponse?.ok) throw new Error('Confirmation email unavailable');
     return withCors(json({ ok: true, meetLink, eventId: calendarEvent.id, driveLinks }), request);
   } catch (error) { return withCors(json({ ok: false, error: error.message || 'booking-failed' }, 502), request); }
 }
