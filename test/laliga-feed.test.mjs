@@ -9,6 +9,8 @@ const row = (address, state, timestamp = new Date(now).toISOString()) => ({ ip: 
 async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now) {
   const originalFetch = globalThis.fetch;
   const originalNow = Date.now;
+  const originalLog = console.log;
+  const logs = [];
   const writes = [];
   let dnsCalls = 0;
   const state = new Map(Object.entries(kv));
@@ -18,19 +20,47 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now) {
   } };
   globalThis.fetch = async (input) => {
     const url = String(input);
-    if (url.includes('hayahora.futbol')) return new Response(JSON.stringify(feed));
+    if (url.includes('hayahora.futbol')) {
+      if (feed instanceof Error) throw feed;
+      return new Response(JSON.stringify(feed));
+    }
     if (url.includes('cloudflare-dns.com')) return new Response(JSON.stringify({ Answer: [{ type: 1, data: ip }] }));
     if (url.includes('api.cloudflare.com')) { dnsCalls++; return dnsResult.ok ? new Response(JSON.stringify({ success: true, result: [] })) : new Response(JSON.stringify({ success: false }), { status: 500 }); }
     throw new Error(`unexpected-fetch:${url}`);
   };
+  console.log = (line) => logs.push(JSON.parse(line));
   Date.now = () => now;
   try {
     let pending;
     await worker.scheduled({ cron: '*/2 * * * *', scheduledTime }, env, { waitUntil(promise) { pending = promise; } });
     const result = await pending;
-    return { result, state, writes, dnsCalls };
-  } finally { globalThis.fetch = originalFetch; Date.now = originalNow; }
+    return { result, state, writes, dnsCalls, logs };
+  } finally { globalThis.fetch = originalFetch; Date.now = originalNow; console.log = originalLog; }
 }
+
+test('scheduled LaLiga execution emits bounded lifecycle breadcrumbs', async () => {
+  const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
+  const outcome = await run(feed, {}, { ok: true }, now);
+  assert.deepEqual(outcome.logs.filter(({ event }) => event.startsWith('cron_')).map(({ event, ok }) => ({ event, ok })), [
+    { event: 'cron_entry', ok: undefined },
+    { event: 'cron_exit', ok: true },
+  ]);
+  const lifecycle = outcome.logs.filter(({ event }) => event.startsWith('cron_'));
+  assert.ok(lifecycle.every((entry) => entry.component === 'laliga-dns' && entry.scheduledTime === now));
+  assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
+  assert.ok(!JSON.stringify(outcome.logs).includes(ip));
+});
+
+test('scheduled failure logs retain error type without arbitrary exception text', async () => {
+  const outcome = await run(new Error('private request detail'), {});
+  assert.equal(outcome.result.ok, false);
+  assert.deepEqual(outcome.logs.filter(({ event }) => event === 'error').map(({ errorType }) => errorType), ['Error']);
+  assert.ok(!JSON.stringify(outcome.logs).includes('private request detail'));
+  assert.deepEqual(outcome.logs.filter(({ event }) => event.startsWith('cron_')).map(({ event, ok }) => ({ event, ok })), [
+    { event: 'cron_entry', ok: undefined },
+    { event: 'cron_exit', ok: false },
+  ]);
+});
 
 test('fresh feed observation confirms unchanged active evidence only across distinct scheduled polls', async () => {
   const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true, '2026-10-14 15:04:12Z'), { ip: 'bad', stateChanges: [] }] };
