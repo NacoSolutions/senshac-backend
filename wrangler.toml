@@ -10,6 +10,11 @@ bucket_name = "senshac-media-raw"
 [triggers]
 crons = ["0 3 * * SUN", "0 15 * * *", "*/2 * * * *"]
 
+[observability.logs]
+enabled = true
+invocation_logs = false
+persist = true
+
 [vars]
 PAGES_PROJECT = "senshac-frontend"
 MEDIA_RUNNER_REPO = "NacoSolutions/senshac-media-runner"

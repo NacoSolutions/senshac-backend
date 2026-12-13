@@ -236,7 +236,7 @@ async function changeoverLaLigaDns(env, scheduledTime) {
     log('decision', { status: evidence.status, confirmations: streak, confirmed, invalidRows: evidence.invalidRows, totalRows: evidence.totalRows, target: useMadrid ? 'madrid' : 'cloudflare', dnsOk: result.ok, ...(result.error ? { error: result.error } : {}) });
     return result;
   } catch (error) {
-    log('error', { error: error?.message || 'unknown-error' });
+    log('error', { errorType: error instanceof Error ? 'Error' : 'unknown-error' });
     return { ok: false, error: error?.message || 'laliga-failover-failed' };
   }
 }
@@ -389,7 +389,20 @@ export default {
 
   async scheduled(event, env, ctx) {
     if (event.cron === '*/2 * * * *') {
-      ctx.waitUntil(changeoverLaLigaDns(env, event.scheduledTime));
+      const scheduledTime = Number.isFinite(event.scheduledTime) ? event.scheduledTime : null;
+      const log = (name, details = {}) => console.log(JSON.stringify({ component: 'laliga-dns', event: name, scheduledTime, ...details }));
+      log('cron_entry');
+      const run = changeoverLaLigaDns(env, event.scheduledTime);
+      ctx.waitUntil(run.then(
+        (result) => {
+          log('cron_exit', { ok: result?.ok === true });
+          return result;
+        },
+        (error) => {
+          log('cron_error', { errorType: error instanceof Error ? 'Error' : 'unknown-error' });
+          return { ok: false };
+        },
+      ));
       return;
     }
     ctx.waitUntil(prunePagesDeployments(env));
