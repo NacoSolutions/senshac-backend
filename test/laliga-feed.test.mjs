@@ -30,6 +30,7 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
   const dnsQueries = [];
   const dnsRecordLookups = [];
   const dnsWriteTargets = [];
+  const lookupAttempts = {};
   let dnsDeleteCalls = 0;
   let dnsCalls = 0;
   const state = new Map(Object.entries(kv));
@@ -66,6 +67,11 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
       const method = options.method || 'GET';
       const operation = { GET: 'lookup', DELETE: 'delete', PUT: 'update', POST: 'create' }[method];
       const recordName = method === 'GET' ? new URL(url).searchParams.get('name') : null;
+      if (method === 'GET' && failures.apiFlaky && lookupAttempts[recordName] === undefined) lookupAttempts[recordName] = 0;
+      if (method === 'GET' && failures.apiFlaky && lookupAttempts[recordName]++ < failures.apiFlaky.times) {
+        if (failures.apiFlaky.status) return new Response('private body', { status: failures.apiFlaky.status });
+        throw new Error('private Cloudflare request detail');
+      }
       if (failures.apiNetworkOperation === operation && (!failures.apiNetworkName || failures.apiNetworkName === recordName)) {
         throw new Error('private Cloudflare request detail');
       }
@@ -149,13 +155,13 @@ test('DNS API diagnostics bound token, HTTP, API, mutation, and post-mutation de
   const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
   const cases = [
     { failures: { missingApiToken: true }, expected: { stage: 'credentials', operation: 'token_check', code: 'missing_token', priorMutationsConfirmed: 0 }, tokenPresent: false },
-    { failures: { apiNetworkOperation: 'lookup' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'network_error', priorMutationsConfirmed: 0 }, tokenPresent: true },
+    { failures: { apiNetworkOperation: 'lookup' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'network_error', priorMutationsConfirmed: 0, errorName: 'Error', attempts: 3 }, tokenPresent: true },
     { failures: { apiHttpOperation: 'lookup' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'http_error', priorMutationsConfirmed: 0, httpStatus: 403, apiErrorCodes: [9109] }, tokenPresent: true },
     { failures: { apiInvalidJsonOperation: 'lookup' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'invalid_json', priorMutationsConfirmed: 0, httpStatus: 200 }, tokenPresent: true },
-    { failures: { apiNetworkOperation: 'create' }, expected: { stage: 'dns_mutation', operation: 'create', code: 'network_error', priorMutationsConfirmed: 0 }, tokenPresent: true },
-    { failures: { apiExistingRecord: 'matching', apiNetworkOperation: 'update' }, expected: { stage: 'dns_mutation', operation: 'update', code: 'network_error', priorMutationsConfirmed: 0 }, tokenPresent: true },
+    { failures: { apiNetworkOperation: 'create' }, expected: { stage: 'dns_mutation', operation: 'create', code: 'network_error', priorMutationsConfirmed: 0, errorName: 'Error' }, tokenPresent: true },
+    { failures: { apiExistingRecord: 'matching', apiNetworkOperation: 'update' }, expected: { stage: 'dns_mutation', operation: 'update', code: 'network_error', priorMutationsConfirmed: 0, errorName: 'Error' }, tokenPresent: true },
     { failures: { apiExistingRecord: 'conflicting', apiErrorOperation: 'delete' }, expected: { stage: 'dns_mutation', operation: 'delete', code: 'api_error', priorMutationsConfirmed: 0, httpStatus: 200, apiErrorCodes: [10000] }, tokenPresent: true },
-    { failures: { apiNetworkOperation: 'lookup', apiNetworkName: 'www.senshac.com' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'network_error', priorMutationsConfirmed: 1 }, tokenPresent: true },
+    { failures: { apiNetworkOperation: 'lookup', apiNetworkName: 'www.senshac.com' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'network_error', priorMutationsConfirmed: 1, errorName: 'Error', attempts: 3 }, tokenPresent: true },
   ];
   for (const scenario of cases) {
     const outcome = await run(feed, {}, { ok: true }, now, scenario.failures);
@@ -167,6 +173,23 @@ test('DNS API diagnostics bound token, HTTP, API, mutation, and post-mutation de
     assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
     assert.ok(!JSON.stringify(outcome.logs).includes('private'));
   }
+});
+
+test('idempotent DNS lookup retries transient failures; auth errors and mutations are never retried', async () => {
+  const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
+  for (const apiFlaky of [{ times: 2 }, { times: 2, status: 503 }, { times: 1, status: 429 }]) {
+    const outcome = await run(feed, {}, { ok: true }, now, { apiFlaky });
+    assert.equal(outcome.result.ok, true);
+    assert.equal(outcome.logs.find(({ event }) => event === 'decision').dnsOk, true);
+  }
+  const exhausted = await run(feed, {}, { ok: true }, now, { apiFlaky: { times: 9, status: 502 } });
+  assert.deepEqual(exhausted.logs.find(({ event }) => event === 'decision').dnsFailure,
+    { stage: 'dns_read', operation: 'lookup', code: 'invalid_json', priorMutationsConfirmed: 0, httpStatus: 502, attempts: 3 });
+  assert.equal(exhausted.dnsCalls, 3);
+  const unauthorized = await run(feed, {}, { ok: true }, now, { apiHttpOperation: 'lookup' });
+  assert.equal(unauthorized.dnsCalls, 1);
+  const mutation = await run(feed, {}, { ok: true }, now, { apiNetworkOperation: 'create' });
+  assert.equal(mutation.dnsCalls, 2);
 });
 
 test('active monitored hostname NXDOMAIN persists unknown and makes no DNS writes', async () => {
@@ -225,5 +248,5 @@ test('confirmed clear evidence switches back only after two distinct polls; DNS 
   assert.equal(second.result.ok, true);
   const failed = await run(feed, {}, { ok: false }, now + 240_000);
   assert.equal(failed.result.ok, false);
-  assert.equal(failed.dnsCalls, 1);
+  assert.equal(failed.dnsCalls, 3);
 });
