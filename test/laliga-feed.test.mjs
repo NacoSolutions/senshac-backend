@@ -33,7 +33,7 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
   let dnsDeleteCalls = 0;
   let dnsCalls = 0;
   const state = new Map(Object.entries(kv));
-  const env = { CLOUDFLARE_API_TOKEN: 'fixture-token', LALIGA_STATE: {
+  const env = { ...(failures.missingApiToken ? {} : { CLOUDFLARE_API_TOKEN: 'fixture-token' }), LALIGA_STATE: {
     async get(key) {
       if (failures.kvRead) throw new Error('private KV read detail');
       return state.get(key) ?? null;
@@ -63,11 +63,31 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
     }
     if (url.includes('api.cloudflare.com')) {
       dnsCalls++;
+      const method = options.method || 'GET';
+      const operation = { GET: 'lookup', DELETE: 'delete', PUT: 'update', POST: 'create' }[method];
+      const recordName = method === 'GET' ? new URL(url).searchParams.get('name') : null;
+      if (failures.apiNetworkOperation === operation && (!failures.apiNetworkName || failures.apiNetworkName === recordName)) {
+        throw new Error('private Cloudflare request detail');
+      }
+      if (failures.apiHttpOperation === operation) {
+        return new Response(JSON.stringify({ success: false, errors: [{ code: 9109, message: 'private Cloudflare error detail' }] }), { status: 403 });
+      }
+      if (failures.apiInvalidJsonOperation === operation) return new Response('private Cloudflare response body', { status: 200 });
+      if (failures.apiErrorOperation === operation) {
+        return new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: 'private Cloudflare error detail' }] }), { status: 200 });
+      }
       if (!dnsResult.ok) return new Response(JSON.stringify({ success: false }), { status: 500 });
-      if (!options.method || options.method === 'GET') dnsRecordLookups.push(new URL(url).searchParams.get('name'));
+      if (method === 'GET') dnsRecordLookups.push(recordName);
       if (options.method === 'POST') dnsWriteTargets.push(JSON.parse(options.body));
-      if (options.method === 'DELETE') dnsDeleteCalls++;
-      return new Response(JSON.stringify({ success: true, result: [] }));
+      if (method === 'DELETE') dnsDeleteCalls++;
+      const result = method === 'GET' && recordName === 'senshac.com'
+        && failures.apiExistingRecord === 'matching'
+        ? [{ id: 'fixture-id', name: recordName, type: 'CNAME', content: 'old.pages.dev', proxied: true, ttl: 1, comment: 'old' }]
+        : method === 'GET' && recordName === 'senshac.com'
+          && failures.apiExistingRecord === 'conflicting'
+          ? [{ id: 'fixture-id', name: recordName, type: 'A', content: '192.0.2.2', proxied: true, ttl: 1 }]
+          : [];
+      return new Response(JSON.stringify({ success: true, result }));
     }
     throw new Error(`unexpected-fetch:${url}`);
   };
@@ -122,6 +142,30 @@ test('stage failure logs identify feed, DNS, and KV failures without exception t
     if (scenario.dnsStatus) assert.equal(failure.dnsStatus, scenario.dnsStatus);
     assert.ok(!JSON.stringify(outcome.logs).includes('private'));
     assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
+  }
+});
+
+test('DNS API diagnostics bound token, HTTP, API, mutation, and post-mutation details', async () => {
+  const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
+  const cases = [
+    { failures: { missingApiToken: true }, expected: { stage: 'credentials', operation: 'token_check', code: 'missing_token', priorMutationsConfirmed: 0 }, tokenPresent: false },
+    { failures: { apiNetworkOperation: 'lookup' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'network_error', priorMutationsConfirmed: 0 }, tokenPresent: true },
+    { failures: { apiHttpOperation: 'lookup' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'http_error', priorMutationsConfirmed: 0, httpStatus: 403, apiErrorCodes: [9109] }, tokenPresent: true },
+    { failures: { apiInvalidJsonOperation: 'lookup' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'invalid_json', priorMutationsConfirmed: 0, httpStatus: 200 }, tokenPresent: true },
+    { failures: { apiNetworkOperation: 'create' }, expected: { stage: 'dns_mutation', operation: 'create', code: 'network_error', priorMutationsConfirmed: 0 }, tokenPresent: true },
+    { failures: { apiExistingRecord: 'matching', apiNetworkOperation: 'update' }, expected: { stage: 'dns_mutation', operation: 'update', code: 'network_error', priorMutationsConfirmed: 0 }, tokenPresent: true },
+    { failures: { apiExistingRecord: 'conflicting', apiErrorOperation: 'delete' }, expected: { stage: 'dns_mutation', operation: 'delete', code: 'api_error', priorMutationsConfirmed: 0, httpStatus: 200, apiErrorCodes: [10000] }, tokenPresent: true },
+    { failures: { apiNetworkOperation: 'lookup', apiNetworkName: 'www.senshac.com' }, expected: { stage: 'dns_read', operation: 'lookup', code: 'network_error', priorMutationsConfirmed: 1 }, tokenPresent: true },
+  ];
+  for (const scenario of cases) {
+    const outcome = await run(feed, {}, { ok: true }, now, scenario.failures);
+    assert.equal(outcome.result.ok, false);
+    const decision = outcome.logs.find(({ event }) => event === 'decision');
+    assert.equal(decision.dnsOk, false);
+    assert.deepEqual(decision.dnsFailure, scenario.expected);
+    assert.ok(outcome.logs.some(({ event, apiTokenPresent }) => event === 'dns_credentials' && apiTokenPresent === scenario.tokenPresent));
+    assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
+    assert.ok(!JSON.stringify(outcome.logs).includes('private'));
   }
 });
 
