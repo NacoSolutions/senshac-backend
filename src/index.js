@@ -189,52 +189,89 @@ function parseState(value) {
   } catch { return { status: 'unknown', count: 0 }; }
 }
 
-async function applyDnsRecords(env, records) {
+function dnsApiErrorCodes(data) {
+  if (!Array.isArray(data?.errors)) return [];
+  return data.errors.slice(0, 5)
+    .map((error) => error?.code)
+    .filter(Number.isInteger);
+}
+
+function dnsApiFailure(stage, operation, code, response, data, priorMutationsConfirmed) {
+  const apiErrorCodes = dnsApiErrorCodes(data);
+  return {
+    ok: false,
+    failure: {
+      stage, operation, code, priorMutationsConfirmed,
+      ...(Number.isInteger(response?.status) ? { httpStatus: response.status } : {}),
+      ...(apiErrorCodes.length ? { apiErrorCodes } : {}),
+    },
+  };
+}
+
+async function requestDnsApi(url, options, stage, operation, priorMutationsConfirmed) {
+  let response;
+  try { response = await fetch(url, options); } catch {
+    return dnsApiFailure(stage, operation, 'network_error', null, null, priorMutationsConfirmed);
+  }
+  let data;
+  try { data = await response.json(); } catch {
+    return dnsApiFailure(stage, operation, 'invalid_json', response, null, priorMutationsConfirmed);
+  }
+  if (!response.ok) return dnsApiFailure(stage, operation, 'http_error', response, data, priorMutationsConfirmed);
+  if (data?.success !== true) return dnsApiFailure(stage, operation, 'api_error', response, data, priorMutationsConfirmed);
+  if (operation === 'lookup' && (!Array.isArray(data.result)
+    || data.result.some((item) => !item || typeof item.name !== 'string' || typeof item.type !== 'string' || typeof item.id !== 'string'))) {
+    return dnsApiFailure(stage, operation, 'invalid_result', response, data, priorMutationsConfirmed);
+  }
+  return { ok: true, data };
+}
+
+async function applyDnsRecords(env, records, log) {
   const token = env.CLOUDFLARE_API_TOKEN;
   const zoneId = 'c5165b963b0ba5dcf4ddfd9fffefe6de';
-  if (!token) return { ok: false, error: 'missing-cloudflare-token' };
+  const tokenPresent = typeof token === 'string' && token.length > 0;
+  log('dns_credentials', { apiTokenPresent: tokenPresent });
+  if (!tokenPresent) {
+    return { ok: false, failure: { stage: 'credentials', operation: 'token_check', code: 'missing_token', priorMutationsConfirmed: 0 } };
+  }
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
   const base = `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records`;
+  let mutationsConfirmed = 0;
   for (const record of records) {
     const lookup = new URL(base);
     lookup.searchParams.set('name', record.name);
-    const listed = await fetch(lookup, { headers });
-    const data = await listed.json();
-    if (!listed.ok || !data.success || !Array.isArray(data.result)) return { ok: false, error: 'dns-record-lookup-failed' };
+    const listed = await requestDnsApi(lookup, { headers }, 'dns_read', 'lookup', mutationsConfirmed);
+    if (!listed.ok) return listed;
+    const data = listed.data;
     const managedTypes = new Set(['A', 'CNAME']);
     const matching = data.result.find((item) => item.name === record.name && item.type === record.type);
     const conflicting = data.result.filter((item) => item.name === record.name
       && item.type !== record.type && managedTypes.has(item.type));
     for (const existing of conflicting) {
-      const deleted = await fetch(`${base}/${existing.id}`, { method: 'DELETE', headers });
-      let deleteResult;
-      try { deleteResult = await deleted.json(); } catch { deleteResult = null; }
-      if (!deleted.ok || (deleteResult && !deleteResult.success)) {
-        return { ok: false, error: `dns-record-delete-failed:${record.name}:${existing.type}` };
-      }
+      const deleted = await requestDnsApi(`${base}/${existing.id}`, { method: 'DELETE', headers }, 'dns_mutation', 'delete', mutationsConfirmed);
+      if (!deleted.ok) return deleted;
+      mutationsConfirmed++;
     }
     if (matching) {
       const desiredFields = ['type', 'content', 'proxied', 'ttl', 'comment'];
       const drifted = desiredFields.some((field) => Object.hasOwn(record, field)
         && matching[field] !== record[field]);
       if (!drifted) continue;
-      const response = await fetch(`${base}/${matching.id}`, {
+      const updated = await requestDnsApi(`${base}/${matching.id}`, {
         method: 'PUT', headers, body: JSON.stringify(record),
-      });
-      let result;
-      try { result = await response.json(); } catch { result = null; }
-      if (!response.ok || !result?.success) return { ok: false, error: `dns-record-update-failed:${record.name}` };
+      }, 'dns_mutation', 'update', mutationsConfirmed);
+      if (!updated.ok) return updated;
+      mutationsConfirmed++;
       continue;
     }
-    const response = await fetch(base, {
+    const created = await requestDnsApi(base, {
       method: 'POST', headers,
       body: JSON.stringify(record),
-    });
-    let result;
-    try { result = await response.json(); } catch { result = null; }
-    if (!response.ok || !result?.success) return { ok: false, error: `dns-record-create-failed:${record.name}` };
+    }, 'dns_mutation', 'create', mutationsConfirmed);
+    if (!created.ok) return created;
+    mutationsConfirmed++;
   }
-  return { ok: true };
+  return { ok: true, mutationsConfirmed };
 }
 
 async function changeoverLaLigaDns(env, scheduledTime) {
@@ -290,8 +327,17 @@ async function changeoverLaLigaDns(env, scheduledTime) {
     }
     const useMadrid = (confirmed && evidence.status === 'blocked')
       || (lastBlockedAt > 0 && now - lastBlockedAt < LALIGA_COOLDOWN_MS);
-    const result = await applyDnsRecords(env, useMadrid ? MADRID_RECORDS : CLOUDFLARE_RECORDS);
-    log('decision', { status: evidence.status, confirmations: streak, confirmed, invalidRows: evidence.invalidRows, totalRows: evidence.totalRows, target: useMadrid ? 'madrid' : 'cloudflare', dnsOk: result.ok, ...(result.error ? { error: result.error } : {}) });
+    const result = await applyDnsRecords(env, useMadrid ? MADRID_RECORDS : CLOUDFLARE_RECORDS, log);
+    log('decision', {
+      status: evidence.status,
+      confirmations: streak,
+      confirmed,
+      invalidRows: evidence.invalidRows,
+      totalRows: evidence.totalRows,
+      target: useMadrid ? 'madrid' : 'cloudflare',
+      dnsOk: result.ok,
+      ...(result.failure ? { dnsFailure: result.failure } : {}),
+    });
     return result;
   } catch (error) {
     log('error', safeFailureDetails(error));
