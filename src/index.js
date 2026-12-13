@@ -91,7 +91,7 @@ async function resolveFrontendIps() {
   return ips;
 }
 
-function activeBlockedIps(data, now = Date.now()) {
+function activeBlockedIps(data) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.data)) return null;
   const blocked = new Set();
   let validRows = 0;
@@ -115,25 +115,26 @@ function activeBlockedIps(data, now = Date.now()) {
     if (!valid) { invalidRows++; continue; }
     validRows++;
     const latest = entry.stateChanges[entry.stateChanges.length - 1];
-    const age = now - Date.parse(latest.timestamp);
-    if (age >= 0 && age <= LALIGA_MAX_FEED_AGE_MS && latest.state) blocked.add(entry.ip);
+    if (latest.state) blocked.add(entry.ip);
   }
   return { blocked, validRows, invalidRows, totalRows: data.data.length };
 }
 
 function classifyFeed(feed, monitoredIps, now = Date.now()) {
-  const parsed = activeBlockedIps(feed, now);
+  const observedAt = Date.parse(feed?.lastUpdate);
+  if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt > LALIGA_MAX_FEED_AGE_MS) {
+    return { status: 'unknown', reason: 'stale-or-invalid-feed-observation' };
+  }
+  const parsed = activeBlockedIps(feed);
   if (!parsed || parsed.validRows === 0) return { status: 'unknown', ...parsed };
   const relevant = [...parsed.blocked].filter((ip) => monitoredIps.has(ip));
-  const relevantTimestamps = (feed.data || []).filter((row) => row && monitoredIps.has(row.ip) && Array.isArray(row.stateChanges) && row.stateChanges.length).map((row) => row.stateChanges[row.stateChanges.length - 1]?.timestamp).filter((value) => typeof value === 'string').sort();
-  parsed.latestTimestamp = relevantTimestamps.join(',');
-  // A row for a monitored IP must itself be valid and fresh; otherwise absence is not clear evidence.
+  // lastUpdate describes when the feed was observed; stateChanges timestamps describe
+  // historical transitions and can remain unchanged across fresh feed polls.
   const relevantRows = (feed.data || []).filter((row) => row && monitoredIps.has(row.ip));
   for (const row of relevantRows) {
     if (!Array.isArray(row.stateChanges) || row.stateChanges.length === 0) return { status: 'unknown', ...parsed };
     const latest = row.stateChanges[row.stateChanges.length - 1];
-    const ts = Date.parse(latest?.timestamp);
-    if (typeof latest?.state !== 'boolean' || !Number.isFinite(ts) || now - ts < 0 || now - ts > LALIGA_MAX_FEED_AGE_MS) return { status: 'unknown', ...parsed };
+    if (typeof latest?.state !== 'boolean') return { status: 'unknown', ...parsed };
   }
   if (relevant.length) return { status: 'blocked', ...parsed };
   if (relevantRows.length) return { status: 'clear', ...parsed };
@@ -197,7 +198,7 @@ async function applyDnsRecords(env, records) {
   return { ok: true };
 }
 
-async function changeoverLaLigaDns(env) {
+async function changeoverLaLigaDns(env, scheduledTime) {
   const log = (event, details = {}) => console.log(JSON.stringify({ component: 'laliga-dns', event, ...details }));
   try {
     if (!env.LALIGA_STATE || typeof env.LALIGA_STATE.get !== 'function'
@@ -211,13 +212,18 @@ async function changeoverLaLigaDns(env) {
     const evidence = classifyFeed(feed, frontendIps);
     const now = Date.now();
     const prior = parseState(await env.LALIGA_STATE.get(LALIGA_FEED_STATE_KEY));
-    const pollId = `${evidence.status}:${evidence.latestTimestamp || ''}`;
+    const pollId = Number.isFinite(scheduledTime) ? String(scheduledTime) : null;
     let streak = prior.status === evidence.status ? prior.count : 0;
     if (evidence.status === 'unknown') streak = 0;
-    else if (prior.pollId !== pollId) streak++;
+    else if (pollId && prior.pollId !== pollId) streak++;
     const confirmed = evidence.status !== 'unknown' && streak >= LALIGA_CONFIRMATIONS;
     const next = { status: evidence.status, count: streak, pollId, updatedAt: now };
     await env.LALIGA_STATE.put(LALIGA_FEED_STATE_KEY, JSON.stringify(next));
+    if (evidence.status === 'unknown' || !pollId) {
+      const reason = evidence.reason || (!pollId ? 'missing-scheduled-time' : 'unknown-feed-evidence');
+      log('decision', { status: 'unknown', reason, confirmations: streak, confirmed: false, target: 'none', dnsOk: null });
+      return { ok: false, error: reason };
+    }
     let lastBlockedAt = Number(await env.LALIGA_STATE.get(LALIGA_STATE_KEY));
     if (!Number.isFinite(lastBlockedAt)) lastBlockedAt = 0;
     if (confirmed && evidence.status === 'blocked') {
@@ -227,7 +233,7 @@ async function changeoverLaLigaDns(env) {
     const useMadrid = (confirmed && evidence.status === 'blocked')
       || (lastBlockedAt > 0 && now - lastBlockedAt < LALIGA_COOLDOWN_MS);
     const result = await applyDnsRecords(env, useMadrid ? MADRID_RECORDS : CLOUDFLARE_RECORDS);
-    log('decision', { status: evidence.status, confirmations: streak, confirmed, invalidRows: evidence.invalidRows, totalRows: evidence.totalRows, target: useMadrid ? 'madrid' : 'cloudflare', dnsOk: result.ok });
+    log('decision', { status: evidence.status, confirmations: streak, confirmed, invalidRows: evidence.invalidRows, totalRows: evidence.totalRows, target: useMadrid ? 'madrid' : 'cloudflare', dnsOk: result.ok, ...(result.error ? { error: result.error } : {}) });
     return result;
   } catch (error) {
     log('error', { error: error?.message || 'unknown-error' });
@@ -383,7 +389,7 @@ export default {
 
   async scheduled(event, env, ctx) {
     if (event.cron === '*/2 * * * *') {
-      ctx.waitUntil(changeoverLaLigaDns(env));
+      ctx.waitUntil(changeoverLaLigaDns(env, event.scheduledTime));
       return;
     }
     ctx.waitUntil(prunePagesDeployments(env));
