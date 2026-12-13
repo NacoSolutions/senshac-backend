@@ -33,6 +33,8 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
       return new Response(JSON.stringify(feed));
     }
     if (url.includes('cloudflare-dns.com')) {
+      const hostname = new URL(url).searchParams.get('name');
+      if (failures.nxdomainHostname === hostname) return new Response(JSON.stringify({ Status: 3 }));
       if (failures.dnsRequest) throw new Error('private DNS request detail');
       if (failures.dnsStatus) return new Response('private DNS body', { status: failures.dnsStatus });
       if (failures.dnsJson) return new Response('private invalid DNS body', { status: 200 });
@@ -74,7 +76,7 @@ test('stage failure logs identify feed, DNS, and KV failures without exception t
     { feed, failures: { dnsRequest: true }, stage: 'dns_resolution', code: 'request_failed' },
     { feed, failures: { dnsStatus: 502 }, stage: 'dns_resolution', code: 'http_status', httpStatus: 502 },
     { feed, failures: { dnsJson: true }, stage: 'dns_resolution', code: 'invalid_json', httpStatus: 200 },
-    { feed, failures: { dnsStatusCode: 3 }, stage: 'dns_resolution', code: 'invalid_response', httpStatus: 200, dnsStatus: 3 },
+    { feed, failures: { dnsStatusCode: 2 }, stage: 'dns_resolution', code: 'invalid_response', httpStatus: 200, dnsStatus: 2 },
     { feed, failures: { kvRead: true }, stage: 'kv_read', code: 'read_failed' },
     { feed, failures: { kvWrite: true }, stage: 'kv_write', code: 'write_failed' },
   ];
@@ -89,6 +91,17 @@ test('stage failure logs identify feed, DNS, and KV failures without exception t
     assert.ok(!JSON.stringify(outcome.logs).includes('private'));
     assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
   }
+});
+
+test('DNS NXDOMAIN is logged and skipped while the other resolver answers remain usable', async () => {
+  const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
+  const outcome = await run(feed, {}, { ok: true }, now, { nxdomainHostname: 'senshac-web.pages.dev' });
+  assert.equal(outcome.result.ok, true);
+  assert.equal(JSON.parse(outcome.state.get('feed-confirmation-state')).count, 1);
+  assert.deepEqual(outcome.logs.filter(({ event }) => event === 'dns_resolution').map(({ code, dnsStatus }) => ({ code, dnsStatus })), [
+    { code: 'nxdomain', dnsStatus: 3 },
+  ]);
+  assert.equal(outcome.logs.some(({ event }) => event === 'error'), false);
 });
 
 test('fresh feed observation confirms unchanged active evidence only across distinct scheduled polls', async () => {

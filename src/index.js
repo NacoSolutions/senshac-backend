@@ -96,7 +96,7 @@ function isIpv4(value) {
     && value.split('.').every((part) => Number(part) <= 255);
 }
 
-async function resolveFrontendIps() {
+async function resolveFrontendIps(onNxDomain = () => {}) {
   const ips = new Set(STATIC_ISP_IPS);
   for (const hostname of ['senshac-frontend.pages.dev', 'senshac-web.pages.dev', 'r2-origin.senshac.com']) {
     let response;
@@ -109,6 +109,10 @@ async function resolveFrontendIps() {
     let data;
     try { data = await response.json(); } catch {
       throw new StageFailure('dns_resolution', 'invalid_json', { httpStatus: response.status });
+    }
+    if (data?.Status === 3) {
+      onNxDomain(data.Status);
+      continue;
     }
     if (!data || !Array.isArray(data.Answer)) {
       throw new StageFailure('dns_resolution', 'invalid_response', {
@@ -242,7 +246,7 @@ async function changeoverLaLigaDns(env, scheduledTime) {
     try { feed = await feedResponse.json(); } catch {
       throw new StageFailure('feed_json', 'invalid_json', { httpStatus: feedResponse.status });
     }
-    const frontendIps = await resolveFrontendIps();
+    const frontendIps = await resolveFrontendIps((dnsStatus) => log('dns_resolution', { code: 'nxdomain', dnsStatus }));
     const evidence = classifyFeed(feed, frontendIps);
     const now = Date.now();
     let priorValue;
