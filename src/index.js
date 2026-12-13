@@ -53,20 +53,24 @@ const LALIGA_FEED_STATE_KEY = 'feed-confirmation-state';
 const LALIGA_CONFIRMATIONS = 2;
 const LALIGA_MAX_FEED_AGE_MS = 5 * 60 * 1000;
 const LALIGA_COOLDOWN_MS = 15 * 60 * 1000;
-const LALIGA_HOSTS = [
+const LALIGA_MONITORED_HOSTNAMES = [
+  'senshac-frontend.pages.dev',
+  'dev.senshac-frontend.pages.dev',
+  'senshac.com',
+  'dev.senshac.com',
+];
+const LALIGA_PRODUCTION_DNS_HOSTS = [
   'senshac.com',
   'www.senshac.com',
-  'cutover.senshac.com',
   'media.senshac.com',
 ];
 const CLOUDFLARE_RECORDS = [
   { name: 'senshac.com', type: 'CNAME', content: 'senshac-frontend.pages.dev', proxied: true },
   { name: 'www.senshac.com', type: 'CNAME', content: 'senshac-frontend.pages.dev', proxied: true },
-  { name: 'cutover.senshac.com', type: 'CNAME', content: 'senshac-web.pages.dev', proxied: true },
   { name: 'media.senshac.com', type: 'A', content: '192.0.2.1', proxied: true },
 ];
 const DNS_RECORD_COMMENT = 'Managed by Senshac LaLiga DNS toggle';
-const MADRID_RECORDS = LALIGA_HOSTS.map((name) => ({
+const MADRID_RECORDS = LALIGA_PRODUCTION_DNS_HOSTS.map((name) => ({
   name, type: 'A', content: '172.233.114.73', proxied: false, ttl: 60,
 }));
 for (const record of [...CLOUDFLARE_RECORDS, ...MADRID_RECORDS]) record.comment = DNS_RECORD_COMMENT;
@@ -98,7 +102,8 @@ function isIpv4(value) {
 
 async function resolveFrontendIps() {
   const ips = new Set(STATIC_ISP_IPS);
-  for (const hostname of ['senshac-frontend.pages.dev', 'senshac-web.pages.dev', 'r2-origin.senshac.com']) {
+  let unresolvedHostCount = 0;
+  for (const hostname of LALIGA_MONITORED_HOSTNAMES) {
     let response;
     try {
       response = await fetch(`https://cloudflare-dns.com/dns-query?name=${hostname}&type=A`, {
@@ -110,6 +115,10 @@ async function resolveFrontendIps() {
     try { data = await response.json(); } catch {
       throw new StageFailure('dns_resolution', 'invalid_json', { httpStatus: response.status });
     }
+    if (data?.Status === 3) {
+      unresolvedHostCount++;
+      continue;
+    }
     if (!data || !Array.isArray(data.Answer)) {
       throw new StageFailure('dns_resolution', 'invalid_response', {
         httpStatus: response.status,
@@ -118,7 +127,7 @@ async function resolveFrontendIps() {
     }
     for (const answer of data.Answer) if (answer.type === 1 && isIpv4(answer.data)) ips.add(answer.data);
   }
-  return ips;
+  return { ips, unresolvedHostCount };
 }
 
 function activeBlockedIps(data) {
@@ -242,8 +251,11 @@ async function changeoverLaLigaDns(env, scheduledTime) {
     try { feed = await feedResponse.json(); } catch {
       throw new StageFailure('feed_json', 'invalid_json', { httpStatus: feedResponse.status });
     }
-    const frontendIps = await resolveFrontendIps();
-    const evidence = classifyFeed(feed, frontendIps);
+    const { ips: frontendIps, unresolvedHostCount } = await resolveFrontendIps();
+    if (unresolvedHostCount) log('dns_resolution', { code: 'nxdomain', dnsStatus: 3, unresolvedHostCount });
+    const evidence = unresolvedHostCount
+      ? { status: 'unknown', reason: 'unresolved-monitored-host' }
+      : classifyFeed(feed, frontendIps);
     const now = Date.now();
     let priorValue;
     try { priorValue = await env.LALIGA_STATE.get(LALIGA_FEED_STATE_KEY); } catch {
