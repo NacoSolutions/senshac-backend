@@ -220,6 +220,12 @@ const safeErrorName = (error) => (typeof error?.name === 'string' && /^[A-Za-z]{
 // Retries only idempotent lookups, and only for transport failures, 429, or 5xx.
 // Mutations are never retried; auth errors and invalid bodies fail immediately.
 async function requestDnsApi(url, options, stage, operation, priorMutationsConfirmed) {
+  // Constructing the Request validates URL, method and header values without any network I/O,
+  // so a TypeError here is separated from a genuine transport failure.
+  try { new Request(String(url), options); } catch (error) {
+    return dnsApiFailure(stage, operation, 'request_invalid', null, null, priorMutationsConfirmed,
+      { errorName: safeErrorName(error) });
+  }
   const maxAttempts = operation === 'lookup' ? DNS_LOOKUP_MAX_ATTEMPTS : 1;
   for (let attempt = 1; ; attempt++) {
     const attempts = attempt > 1 ? { attempts: attempt } : {};
@@ -249,11 +255,23 @@ async function requestDnsApi(url, options, stage, operation, priorMutationsConfi
   }
 }
 
+// Boolean-only description of the token; never exposes its value, length or characters.
+function credentialShape(token) {
+  if (typeof token !== 'string') return {};
+  let headerValueValid = true;
+  try { new Headers({ Authorization: `Bearer ${token}` }); } catch { headerValueValid = false; }
+  return {
+    apiTokenHeaderValid: headerValueValid,
+    apiTokenEdgeWhitespace: token !== token.trim(),
+    apiTokenPrintableAscii: /^[\x21-\x7e]+$/.test(token),
+  };
+}
+
 async function applyDnsRecords(env, records, log) {
   const token = env.CLOUDFLARE_API_TOKEN;
   const zoneId = 'c5165b963b0ba5dcf4ddfd9fffefe6de';
   const tokenPresent = typeof token === 'string' && token.length > 0;
-  log('dns_credentials', { apiTokenPresent: tokenPresent });
+  log('dns_credentials', { apiTokenPresent: tokenPresent, ...credentialShape(token) });
   if (!tokenPresent) {
     return { ok: false, failure: { stage: 'credentials', operation: 'token_check', code: 'missing_token', priorMutationsConfirmed: 0 } };
   }
