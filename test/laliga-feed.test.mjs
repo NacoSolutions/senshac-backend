@@ -12,6 +12,7 @@ const monitoredHostnameFixture = [
   'dev.senshac.com',
 ];
 const managedProductionHostnameFixture = ['senshac.com', 'www.senshac.com', 'media.senshac.com'];
+const devLookupFixture = [...managedProductionHostnameFixture, 'dev.senshac.com'];
 const cloudflareWriteFixture = [
   { name: 'senshac.com', type: 'CNAME', content: 'senshac-frontend.pages.dev' },
   { name: 'www.senshac.com', type: 'CNAME', content: 'senshac-frontend.pages.dev' },
@@ -30,11 +31,12 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
   const dnsQueries = [];
   const dnsRecordLookups = [];
   const dnsWriteTargets = [];
+  const dnsUpdateTargets = [];
   const lookupAttempts = {};
   let dnsDeleteCalls = 0;
   let dnsCalls = 0;
   const state = new Map(Object.entries(kv));
-  const env = { ...(failures.missingApiToken ? {} : { CLOUDFLARE_API_TOKEN: failures.apiToken ?? 'fixture-token' }), LALIGA_STATE: {
+  const env = { ...(failures.env ?? {}), ...(failures.missingApiToken ? {} : { CLOUDFLARE_API_TOKEN: failures.apiToken ?? 'fixture-token' }), LALIGA_STATE: {
     async get(key) {
       if (failures.kvRead) throw new Error('private KV read detail');
       return state.get(key) ?? null;
@@ -85,8 +87,15 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
       if (!dnsResult.ok) return new Response(JSON.stringify({ success: false }), { status: 500 });
       if (method === 'GET') dnsRecordLookups.push(recordName);
       if (options.method === 'POST') dnsWriteTargets.push(JSON.parse(options.body));
+      if (options.method === 'PUT') dnsUpdateTargets.push(JSON.parse(options.body));
       if (method === 'DELETE') dnsDeleteCalls++;
-      const result = method === 'GET' && recordName === 'senshac.com'
+      const devExisting = {
+        devMadrid: { id: 'dev-id', name: 'dev.senshac.com', type: 'A', content: '172.233.114.73', proxied: false, ttl: 60, comment: 'Managed by Senshac LaLiga DNS toggle' },
+        devUnmanaged: { id: 'dev-id', name: 'dev.senshac.com', type: 'CNAME', content: 'dev.senshac-frontend.pages.dev', proxied: true, ttl: 1, comment: null },
+        devManagedPages: { id: 'dev-id', name: 'dev.senshac.com', type: 'CNAME', content: 'dev.senshac-frontend.pages.dev', proxied: true, ttl: 1, comment: 'Managed by Senshac LaLiga DNS toggle' },
+      }[failures.devRecord];
+      const result = method === 'GET' && recordName === 'dev.senshac.com' && devExisting ? [devExisting]
+        : method === 'GET' && recordName === 'senshac.com'
         && failures.apiExistingRecord === 'matching'
         ? [{ id: 'fixture-id', name: recordName, type: 'CNAME', content: 'old.pages.dev', proxied: true, ttl: 1, comment: 'old' }]
         : method === 'GET' && recordName === 'senshac.com'
@@ -103,7 +112,7 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
     let pending;
     await worker.scheduled({ cron: '*/2 * * * *', scheduledTime }, env, { waitUntil(promise) { pending = promise; } });
     const result = await pending;
-    return { result, state, writes, dnsQueries, dnsRecordLookups, dnsWriteTargets, dnsDeleteCalls, dnsCalls, logs };
+    return { result, state, writes, dnsQueries, dnsRecordLookups, dnsWriteTargets, dnsUpdateTargets, dnsDeleteCalls, dnsCalls, logs };
   } finally { globalThis.fetch = originalFetch; Date.now = originalNow; console.log = originalLog; }
 }
 
@@ -119,7 +128,7 @@ test('scheduled LaLiga execution emits bounded lifecycle breadcrumbs', async () 
   assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
   assert.ok(!JSON.stringify(outcome.logs).includes(ip));
   assert.deepEqual(outcome.dnsQueries, monitoredHostnameFixture);
-  assert.deepEqual(outcome.dnsRecordLookups, managedProductionHostnameFixture);
+  assert.deepEqual(outcome.dnsRecordLookups, devLookupFixture);
   assert.deepEqual(outcome.dnsWriteTargets.map(({ name, type, content }) => ({ name, type, content })), cloudflareWriteFixture);
   assert.equal(outcome.dnsDeleteCalls, 0);
   assert.ok(outcome.dnsWriteTargets.every(({ name }) => !name.startsWith('dev.') && !name.endsWith('.pages.dev') && name !== 'cutover.senshac.com'));
@@ -239,7 +248,7 @@ test('fresh feed observation confirms unchanged active evidence only across dist
   assert.equal(JSON.parse(confirmed.state.get('feed-confirmation-state')).count, 2);
   assert.equal(confirmed.state.has('last-blocked-poll'), true);
   assert.deepEqual(confirmed.dnsQueries, monitoredHostnameFixture);
-  assert.deepEqual(confirmed.dnsRecordLookups, managedProductionHostnameFixture);
+  assert.deepEqual(confirmed.dnsRecordLookups, devLookupFixture);
   assert.deepEqual(confirmed.dnsWriteTargets.map(({ name, type, content }) => ({ name, type, content })), madridWriteFixture);
   assert.equal(confirmed.dnsDeleteCalls, 0);
 });
@@ -266,4 +275,51 @@ test('confirmed clear evidence switches back only after two distinct polls; DNS 
   const failed = await run(feed, {}, { ok: false }, now + 240_000);
   assert.equal(failed.result.ok, false);
   assert.equal(failed.dnsCalls, 3);
+});
+
+test('dev custom hostname follows Madrid only when enabled; production and pages.dev stay separate', async () => {
+  const blockedFeed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
+  const clearFeed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, false, '2026-10-14 15:04:12Z')] };
+  const confirmedState = { 'feed-confirmation-state': JSON.stringify({ status: 'blocked', count: 1, pollId: String(now - 120_000), updatedAt: now }) };
+  const env = { LALIGA_DEV_MADRID_ENABLED: 'true' };
+  const shape = ({ name, type, content, proxied }) => ({ name, type, content, proxied });
+  const devMadrid = { name: 'dev.senshac.com', type: 'A', content: '172.233.114.73', proxied: false };
+  const devPages = { name: 'dev.senshac.com', type: 'CNAME', content: 'dev.senshac-frontend.pages.dev', proxied: true };
+
+  // Enabled, confirmed blocked: dev goes to Madrid after production, log shows target.
+  const blocked = await run(blockedFeed, confirmedState, { ok: true }, now, { env });
+  assert.deepEqual(blocked.dnsWriteTargets.slice(-1).map(shape), [devMadrid]);
+  assert.equal(blocked.dnsWriteTargets.length, 4);
+  assert.ok(blocked.dnsWriteTargets.every(({ name }) => !name.endsWith('.pages.dev')));
+  assert.equal(blocked.logs.find(({ event }) => event === 'decision').devTarget, 'madrid');
+  assert.equal(blocked.logs.filter(({ event }) => event === 'dns_credentials').length, 1);
+
+  // Enabled, first confirmation only (no cooldown): dev stays on Pages.
+  const first = await run(blockedFeed, {}, { ok: true }, now, { env });
+  assert.deepEqual(first.dnsWriteTargets.slice(-1).map(shape), [devPages]);
+
+  // Enabled, clear after cooldown: dev returns to normal Pages routing.
+  const cleared = await run(clearFeed, { 'feed-confirmation-state': JSON.stringify({ status: 'clear', count: 1, pollId: String(now - 120_000), updatedAt: now }) },
+    { ok: true }, now, { env, devRecord: 'devMadrid' });
+  assert.deepEqual(cleared.dnsWriteTargets.filter(({ name }) => name === 'dev.senshac.com').map(shape), [devPages]);
+  assert.equal(cleared.dnsDeleteCalls, 1);
+
+  // Disabled: a managed Madrid dev record is reverted; an unmanaged record is never touched.
+  const revert = await run(clearFeed, {}, { ok: true }, now, { devRecord: 'devMadrid' });
+  assert.equal(revert.dnsDeleteCalls, 1);
+  assert.deepEqual(revert.dnsWriteTargets.filter(({ name }) => name === 'dev.senshac.com').map(shape), [devPages]);
+  const untouched = await run(blockedFeed, confirmedState, { ok: true }, now, { devRecord: 'devUnmanaged' });
+  assert.ok(untouched.dnsWriteTargets.every(({ name }) => name !== 'dev.senshac.com'));
+  assert.equal(untouched.dnsUpdateTargets.length, 0);
+  assert.equal(untouched.logs.find(({ event }) => event === 'decision').devTarget, 'cloudflare-if-managed');
+  assert.equal(untouched.logs.find(({ event }) => event === 'decision').target, 'madrid');
+
+  // Production failure: dev is never attempted.
+  const prodFail = await run(blockedFeed, confirmedState, { ok: true }, now, { env, apiNetworkOperation: 'lookup', apiNetworkName: 'senshac.com' });
+  assert.ok(!prodFail.dnsRecordLookups.includes('dev.senshac.com'));
+  // Dev failure is scoped and reports prior production mutations.
+  const devFail = await run(blockedFeed, confirmedState, { ok: true }, now, { env, apiNetworkOperation: 'lookup', apiNetworkName: 'dev.senshac.com' });
+  const failure = devFail.logs.find(({ event }) => event === 'decision').dnsFailure;
+  assert.equal(failure.scope, 'dev');
+  assert.equal(failure.priorMutationsConfirmed, 3);
 });
