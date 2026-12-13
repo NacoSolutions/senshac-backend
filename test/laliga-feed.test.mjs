@@ -34,7 +34,7 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, fail
   let dnsDeleteCalls = 0;
   let dnsCalls = 0;
   const state = new Map(Object.entries(kv));
-  const env = { ...(failures.missingApiToken ? {} : { CLOUDFLARE_API_TOKEN: 'fixture-token' }), LALIGA_STATE: {
+  const env = { ...(failures.missingApiToken ? {} : { CLOUDFLARE_API_TOKEN: failures.apiToken ?? 'fixture-token' }), LALIGA_STATE: {
     async get(key) {
       if (failures.kvRead) throw new Error('private KV read detail');
       return state.get(key) ?? null;
@@ -173,6 +173,23 @@ test('DNS API diagnostics bound token, HTTP, API, mutation, and post-mutation de
     assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
     assert.ok(!JSON.stringify(outcome.logs).includes('private'));
   }
+});
+
+test('invalid token header is classified as request_invalid with no fetch, retry or leaked value', async () => {
+  const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
+  const secret = 'fixture\u2014secret';
+  const outcome = await run(feed, {}, { ok: true }, now, { apiToken: secret });
+  assert.equal(outcome.dnsCalls, 0);
+  assert.deepEqual(outcome.logs.find(({ event }) => event === 'decision').dnsFailure,
+    { stage: 'dns_read', operation: 'lookup', code: 'request_invalid', priorMutationsConfirmed: 0, errorName: 'TypeError' });
+  assert.deepEqual(outcome.logs.find(({ event }) => event === 'dns_credentials'),
+    { component: 'laliga-dns', event: 'dns_credentials', apiTokenPresent: true,
+      apiTokenHeaderValid: false, apiTokenEdgeWhitespace: false, apiTokenPrintableAscii: false });
+  assert.ok(!JSON.stringify(outcome.logs).includes('secret'));
+  const good = await run(feed, {}, { ok: true }, now, {});
+  assert.deepEqual(good.logs.find(({ event }) => event === 'dns_credentials'),
+    { component: 'laliga-dns', event: 'dns_credentials', apiTokenPresent: true,
+      apiTokenHeaderValid: true, apiTokenEdgeWhitespace: false, apiTokenPrintableAscii: true });
 });
 
 test('idempotent DNS lookup retries transient failures; auth errors and mutations are never retried', async () => {
