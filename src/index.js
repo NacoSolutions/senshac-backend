@@ -73,7 +73,17 @@ const DNS_RECORD_COMMENT = 'Managed by Senshac LaLiga DNS toggle';
 const MADRID_RECORDS = LALIGA_PRODUCTION_DNS_HOSTS.map((name) => ({
   name, type: 'A', content: '172.233.114.73', proxied: false, ttl: 60,
 }));
-for (const record of [...CLOUDFLARE_RECORDS, ...MADRID_RECORDS]) record.comment = DNS_RECORD_COMMENT;
+// Dev custom hostname is managed separately from production and only when LALIGA_DEV_MADRID_ENABLED is "true".
+// pages.dev hostnames are monitor-only and never written.
+const DEV_CLOUDFLARE_RECORDS = [
+  { name: 'dev.senshac.com', type: 'CNAME', content: 'dev.senshac-frontend.pages.dev', proxied: true },
+];
+const DEV_MADRID_RECORDS = DEV_CLOUDFLARE_RECORDS.map(({ name }) => ({
+  name, type: 'A', content: '172.233.114.73', proxied: false, ttl: 60,
+}));
+for (const record of [...CLOUDFLARE_RECORDS, ...MADRID_RECORDS, ...DEV_CLOUDFLARE_RECORDS, ...DEV_MADRID_RECORDS]) {
+  record.comment = DNS_RECORD_COMMENT;
+}
 const STATIC_ISP_IPS = new Set(['188.114.96.5', '188.114.97.5']);
 
 class StageFailure extends Error {
@@ -267,11 +277,11 @@ function credentialShape(token) {
   };
 }
 
-async function applyDnsRecords(env, records, log) {
+async function applyDnsRecords(env, records, log, { onlyIfManaged = false, logCredentials = true } = {}) {
   const token = env.CLOUDFLARE_API_TOKEN;
   const zoneId = 'c5165b963b0ba5dcf4ddfd9fffefe6de';
   const tokenPresent = typeof token === 'string' && token.length > 0;
-  log('dns_credentials', { apiTokenPresent: tokenPresent, ...credentialShape(token) });
+  if (logCredentials) log('dns_credentials', { apiTokenPresent: tokenPresent, ...credentialShape(token) });
   if (!tokenPresent) {
     return { ok: false, failure: { stage: 'credentials', operation: 'token_check', code: 'missing_token', priorMutationsConfirmed: 0 } };
   }
@@ -285,6 +295,8 @@ async function applyDnsRecords(env, records, log) {
     const listed = await requestDnsApi(lookup, { method: 'GET', headers: readHeaders }, 'dns_read', 'lookup', mutationsConfirmed);
     if (!listed.ok) return listed;
     const data = listed.data;
+    if (onlyIfManaged && !data.result.some((item) => item.name === record.name
+      && item.comment === DNS_RECORD_COMMENT)) continue;
     const managedTypes = new Set(['A', 'CNAME']);
     const matching = data.result.find((item) => item.name === record.name && item.type === record.type);
     const conflicting = data.result.filter((item) => item.name === record.name
@@ -369,8 +381,20 @@ async function changeoverLaLigaDns(env, scheduledTime) {
     }
     const useMadrid = (confirmed && evidence.status === 'blocked')
       || (lastBlockedAt > 0 && now - lastBlockedAt < LALIGA_COOLDOWN_MS);
-    const result = await applyDnsRecords(env, useMadrid ? MADRID_RECORDS : CLOUDFLARE_RECORDS, log);
+    let result = await applyDnsRecords(env, useMadrid ? MADRID_RECORDS : CLOUDFLARE_RECORDS, log);
+    const devEnabled = env.LALIGA_DEV_MADRID_ENABLED === 'true';
+    let devTarget = 'unmanaged';
+    if (result.ok) {
+      // Disabled: only revert a record this Worker previously switched; never touch an unmanaged dev record.
+      const devMadrid = devEnabled && useMadrid;
+      devTarget = devMadrid ? 'madrid' : devEnabled ? 'cloudflare' : 'cloudflare-if-managed';
+      const dev = await applyDnsRecords(env, devMadrid ? DEV_MADRID_RECORDS : DEV_CLOUDFLARE_RECORDS, log,
+        { onlyIfManaged: !devEnabled, logCredentials: false });
+      result = dev.ok ? { ok: true, mutationsConfirmed: result.mutationsConfirmed + dev.mutationsConfirmed }
+        : { ...dev, failure: { ...dev.failure, scope: 'dev', priorMutationsConfirmed: (dev.failure?.priorMutationsConfirmed ?? 0) + result.mutationsConfirmed } };
+    }
     log('decision', {
+      devTarget,
       status: evidence.status,
       confirmations: streak,
       confirmed,
