@@ -72,6 +72,25 @@ const MADRID_RECORDS = LALIGA_HOSTS.map((name) => ({
 for (const record of [...CLOUDFLARE_RECORDS, ...MADRID_RECORDS]) record.comment = DNS_RECORD_COMMENT;
 const STATIC_ISP_IPS = new Set(['188.114.96.5', '188.114.97.5']);
 
+class StageFailure extends Error {
+  constructor(stage, code, details = {}) {
+    super(code);
+    this.stage = stage;
+    this.code = code;
+    Object.assign(this, details);
+  }
+}
+
+function safeFailureDetails(error) {
+  if (!(error instanceof StageFailure)) return { stage: 'unknown', code: 'unhandled' };
+  return {
+    stage: error.stage,
+    code: error.code,
+    ...(Number.isInteger(error.httpStatus) ? { httpStatus: error.httpStatus } : {}),
+    ...(Number.isInteger(error.dnsStatus) ? { dnsStatus: error.dnsStatus } : {}),
+  };
+}
+
 function isIpv4(value) {
   return typeof value === 'string' && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)
     && value.split('.').every((part) => Number(part) <= 255);
@@ -80,12 +99,23 @@ function isIpv4(value) {
 async function resolveFrontendIps() {
   const ips = new Set(STATIC_ISP_IPS);
   for (const hostname of ['senshac-frontend.pages.dev', 'senshac-web.pages.dev', 'r2-origin.senshac.com']) {
-    const response = await fetch(`https://cloudflare-dns.com/dns-query?name=${hostname}&type=A`, {
-      headers: { Accept: 'application/dns-json' },
-    });
-    if (!response.ok) throw new Error('dns-resolution-failed');
-    const data = await response.json();
-    if (!data || !Array.isArray(data.Answer)) throw new Error('invalid-dns-response');
+    let response;
+    try {
+      response = await fetch(`https://cloudflare-dns.com/dns-query?name=${hostname}&type=A`, {
+        headers: { Accept: 'application/dns-json' },
+      });
+    } catch { throw new StageFailure('dns_resolution', 'request_failed'); }
+    if (!response.ok) throw new StageFailure('dns_resolution', 'http_status', { httpStatus: response.status });
+    let data;
+    try { data = await response.json(); } catch {
+      throw new StageFailure('dns_resolution', 'invalid_json', { httpStatus: response.status });
+    }
+    if (!data || !Array.isArray(data.Answer)) {
+      throw new StageFailure('dns_resolution', 'invalid_response', {
+        httpStatus: response.status,
+        ...(Number.isInteger(data?.Status) ? { dnsStatus: data.Status } : {}),
+      });
+    }
     for (const answer of data.Answer) if (answer.type === 1 && isIpv4(answer.data)) ips.add(answer.data);
   }
   return ips;
@@ -202,33 +232,49 @@ async function changeoverLaLigaDns(env, scheduledTime) {
   const log = (event, details = {}) => console.log(JSON.stringify({ component: 'laliga-dns', event, ...details }));
   try {
     if (!env.LALIGA_STATE || typeof env.LALIGA_STATE.get !== 'function'
-      || typeof env.LALIGA_STATE.put !== 'function') return { ok: false, error: 'missing-laliga-state-binding' };
-    const feedResponse = await fetch(LALIGA_FEED_URL);
-    if (!feedResponse.ok) throw new Error('invalid-laliga-feed-response');
+      || typeof env.LALIGA_STATE.put !== 'function') throw new StageFailure('kv_read', 'binding_missing');
+    let feedResponse;
+    try { feedResponse = await fetch(LALIGA_FEED_URL); } catch {
+      throw new StageFailure('feed_fetch', 'request_failed');
+    }
+    if (!feedResponse.ok) throw new StageFailure('feed_status', 'http_status', { httpStatus: feedResponse.status });
     let feed;
-    try { feed = await feedResponse.json(); } catch { throw new Error('invalid-laliga-feed-response'); }
-    let frontendIps;
-    try { frontendIps = await resolveFrontendIps(); } catch { throw new Error('dns-resolution-failed'); }
+    try { feed = await feedResponse.json(); } catch {
+      throw new StageFailure('feed_json', 'invalid_json', { httpStatus: feedResponse.status });
+    }
+    const frontendIps = await resolveFrontendIps();
     const evidence = classifyFeed(feed, frontendIps);
     const now = Date.now();
-    const prior = parseState(await env.LALIGA_STATE.get(LALIGA_FEED_STATE_KEY));
+    let priorValue;
+    try { priorValue = await env.LALIGA_STATE.get(LALIGA_FEED_STATE_KEY); } catch {
+      throw new StageFailure('kv_read', 'read_failed');
+    }
+    const prior = parseState(priorValue);
     const pollId = Number.isFinite(scheduledTime) ? String(scheduledTime) : null;
     let streak = prior.status === evidence.status ? prior.count : 0;
     if (evidence.status === 'unknown') streak = 0;
     else if (pollId && prior.pollId !== pollId) streak++;
     const confirmed = evidence.status !== 'unknown' && streak >= LALIGA_CONFIRMATIONS;
     const next = { status: evidence.status, count: streak, pollId, updatedAt: now };
-    await env.LALIGA_STATE.put(LALIGA_FEED_STATE_KEY, JSON.stringify(next));
+    try { await env.LALIGA_STATE.put(LALIGA_FEED_STATE_KEY, JSON.stringify(next)); } catch {
+      throw new StageFailure('kv_write', 'write_failed');
+    }
     if (evidence.status === 'unknown' || !pollId) {
       const reason = evidence.reason || (!pollId ? 'missing-scheduled-time' : 'unknown-feed-evidence');
       log('decision', { status: 'unknown', reason, confirmations: streak, confirmed: false, target: 'none', dnsOk: null });
       return { ok: false, error: reason };
     }
-    let lastBlockedAt = Number(await env.LALIGA_STATE.get(LALIGA_STATE_KEY));
+    let lastBlockedValue;
+    try { lastBlockedValue = await env.LALIGA_STATE.get(LALIGA_STATE_KEY); } catch {
+      throw new StageFailure('kv_read', 'read_failed');
+    }
+    let lastBlockedAt = Number(lastBlockedValue);
     if (!Number.isFinite(lastBlockedAt)) lastBlockedAt = 0;
     if (confirmed && evidence.status === 'blocked') {
       lastBlockedAt = now;
-      await env.LALIGA_STATE.put(LALIGA_STATE_KEY, String(lastBlockedAt));
+      try { await env.LALIGA_STATE.put(LALIGA_STATE_KEY, String(lastBlockedAt)); } catch {
+        throw new StageFailure('kv_write', 'write_failed');
+      }
     }
     const useMadrid = (confirmed && evidence.status === 'blocked')
       || (lastBlockedAt > 0 && now - lastBlockedAt < LALIGA_COOLDOWN_MS);
@@ -236,7 +282,7 @@ async function changeoverLaLigaDns(env, scheduledTime) {
     log('decision', { status: evidence.status, confirmations: streak, confirmed, invalidRows: evidence.invalidRows, totalRows: evidence.totalRows, target: useMadrid ? 'madrid' : 'cloudflare', dnsOk: result.ok, ...(result.error ? { error: result.error } : {}) });
     return result;
   } catch (error) {
-    log('error', { errorType: error instanceof Error ? 'Error' : 'unknown-error' });
+    log('error', safeFailureDetails(error));
     return { ok: false, error: error?.message || 'laliga-failover-failed' };
   }
 }

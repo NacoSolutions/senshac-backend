@@ -6,7 +6,7 @@ const now = Date.parse('2026-12-12T12:00:00Z');
 const ip = '188.114.96.5';
 const row = (address, state, timestamp = new Date(now).toISOString()) => ({ ip: address, stateChanges: [{ state, timestamp }] });
 
-async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now) {
+async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now, failures = {}) {
   const originalFetch = globalThis.fetch;
   const originalNow = Date.now;
   const originalLog = console.log;
@@ -15,16 +15,30 @@ async function run(feed, kv, dnsResult = { ok: true }, scheduledTime = now) {
   let dnsCalls = 0;
   const state = new Map(Object.entries(kv));
   const env = { CLOUDFLARE_API_TOKEN: 'fixture-token', LALIGA_STATE: {
-    async get(key) { return state.get(key) ?? null; },
-    async put(key, value) { writes.push([key, value]); state.set(key, value); },
+    async get(key) {
+      if (failures.kvRead) throw new Error('private KV read detail');
+      return state.get(key) ?? null;
+    },
+    async put(key, value) {
+      if (failures.kvWrite) throw new Error('private KV write detail');
+      writes.push([key, value]); state.set(key, value);
+    },
   } };
   globalThis.fetch = async (input) => {
     const url = String(input);
     if (url.includes('hayahora.futbol')) {
       if (feed instanceof Error) throw feed;
+      if (failures.feedStatus) return new Response('private feed body', { status: failures.feedStatus });
+      if (failures.feedJson) return new Response('private invalid feed body', { status: 200 });
       return new Response(JSON.stringify(feed));
     }
-    if (url.includes('cloudflare-dns.com')) return new Response(JSON.stringify({ Answer: [{ type: 1, data: ip }] }));
+    if (url.includes('cloudflare-dns.com')) {
+      if (failures.dnsRequest) throw new Error('private DNS request detail');
+      if (failures.dnsStatus) return new Response('private DNS body', { status: failures.dnsStatus });
+      if (failures.dnsJson) return new Response('private invalid DNS body', { status: 200 });
+      if (failures.dnsStatusCode) return new Response(JSON.stringify({ Status: failures.dnsStatusCode }));
+      return new Response(JSON.stringify({ Answer: [{ type: 1, data: ip }] }));
+    }
     if (url.includes('api.cloudflare.com')) { dnsCalls++; return dnsResult.ok ? new Response(JSON.stringify({ success: true, result: [] })) : new Response(JSON.stringify({ success: false }), { status: 500 }); }
     throw new Error(`unexpected-fetch:${url}`);
   };
@@ -51,15 +65,30 @@ test('scheduled LaLiga execution emits bounded lifecycle breadcrumbs', async () 
   assert.ok(!JSON.stringify(outcome.logs).includes(ip));
 });
 
-test('scheduled failure logs retain error type without arbitrary exception text', async () => {
-  const outcome = await run(new Error('private request detail'), {});
-  assert.equal(outcome.result.ok, false);
-  assert.deepEqual(outcome.logs.filter(({ event }) => event === 'error').map(({ errorType }) => errorType), ['Error']);
-  assert.ok(!JSON.stringify(outcome.logs).includes('private request detail'));
-  assert.deepEqual(outcome.logs.filter(({ event }) => event.startsWith('cron_')).map(({ event, ok }) => ({ event, ok })), [
-    { event: 'cron_entry', ok: undefined },
-    { event: 'cron_exit', ok: false },
-  ]);
+test('stage failure logs identify feed, DNS, and KV failures without exception text', async () => {
+  const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
+  const cases = [
+    { feed: new Error('private fetch detail'), stage: 'feed_fetch', code: 'request_failed' },
+    { feed, failures: { feedStatus: 503 }, stage: 'feed_status', code: 'http_status', httpStatus: 503 },
+    { feed, failures: { feedJson: true }, stage: 'feed_json', code: 'invalid_json', httpStatus: 200 },
+    { feed, failures: { dnsRequest: true }, stage: 'dns_resolution', code: 'request_failed' },
+    { feed, failures: { dnsStatus: 502 }, stage: 'dns_resolution', code: 'http_status', httpStatus: 502 },
+    { feed, failures: { dnsJson: true }, stage: 'dns_resolution', code: 'invalid_json', httpStatus: 200 },
+    { feed, failures: { dnsStatusCode: 3 }, stage: 'dns_resolution', code: 'invalid_response', httpStatus: 200, dnsStatus: 3 },
+    { feed, failures: { kvRead: true }, stage: 'kv_read', code: 'read_failed' },
+    { feed, failures: { kvWrite: true }, stage: 'kv_write', code: 'write_failed' },
+  ];
+  for (const scenario of cases) {
+    const outcome = await run(scenario.feed, {}, { ok: true }, now, scenario.failures);
+    assert.equal(outcome.result.ok, false);
+    const failure = outcome.logs.find(({ event }) => event === 'error');
+    assert.equal(failure.stage, scenario.stage);
+    assert.equal(failure.code, scenario.code);
+    if (scenario.httpStatus) assert.equal(failure.httpStatus, scenario.httpStatus);
+    if (scenario.dnsStatus) assert.equal(failure.dnsStatus, scenario.dnsStatus);
+    assert.ok(!JSON.stringify(outcome.logs).includes('private'));
+    assert.ok(!JSON.stringify(outcome.logs).includes('fixture-token'));
+  }
 });
 
 test('fresh feed observation confirms unchanged active evidence only across distinct scheduled polls', async () => {
