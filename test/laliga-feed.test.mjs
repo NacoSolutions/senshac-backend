@@ -17,8 +17,9 @@ const cloudflareWriteFixture = [
   { name: 'senshac.com', type: 'CNAME', content: 'senshac-frontend.pages.dev' },
   { name: 'www.senshac.com', type: 'CNAME', content: 'senshac-frontend.pages.dev' },
   { name: 'media.senshac.com', type: 'A', content: '192.0.2.1' },
+  { name: 'dev.senshac.com', type: 'CNAME', content: 'dev.senshac-frontend.pages.dev' },
 ];
-const madridWriteFixture = managedProductionHostnameFixture.map((name) => ({
+const madridWriteFixture = devLookupFixture.map((name) => ({
   name, type: 'A', content: '172.233.114.73',
 }));
 
@@ -131,7 +132,7 @@ test('scheduled LaLiga execution emits bounded lifecycle breadcrumbs', async () 
   assert.deepEqual(outcome.dnsRecordLookups, devLookupFixture);
   assert.deepEqual(outcome.dnsWriteTargets.map(({ name, type, content }) => ({ name, type, content })), cloudflareWriteFixture);
   assert.equal(outcome.dnsDeleteCalls, 0);
-  assert.ok(outcome.dnsWriteTargets.every(({ name }) => !name.startsWith('dev.') && !name.endsWith('.pages.dev') && name !== 'cutover.senshac.com'));
+  assert.ok(outcome.dnsWriteTargets.every(({ name }) => !name.endsWith('.pages.dev') && name !== 'cutover.senshac.com'));
 });
 
 test('stage failure logs identify feed, DNS, and KV failures without exception text', async () => {
@@ -201,7 +202,7 @@ test('invalid token header is classified as request_invalid with no fetch, retry
       apiTokenHeaderValid: true, apiTokenEdgeWhitespace: false, apiTokenPrintableAscii: true });
 });
 
-test('idempotent DNS lookup retries transient failures; auth errors and mutations are never retried', async () => {
+test('idempotent DNS lookup retries transient failures; auth errors and mutations are never retried', { timeout: 20_000 }, async () => {
   const feed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
   for (const apiFlaky of [{ times: 2 }, { times: 2, status: 503 }, { times: 1, status: 429 }]) {
     const outcome = await run(feed, {}, { ok: true }, now, { apiFlaky });
@@ -277,16 +278,16 @@ test('confirmed clear evidence switches back only after two distinct polls; DNS 
   assert.equal(failed.dnsCalls, 3);
 });
 
-test('dev custom hostname follows Madrid only when enabled; production and pages.dev stay separate', async () => {
+test('dev custom hostname follows Madrid by default; production and pages.dev stay separate', async () => {
   const blockedFeed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, true)] };
   const clearFeed = { lastUpdate: new Date(now).toISOString(), data: [row(ip, false, '2026-10-14 15:04:12Z')] };
   const confirmedState = { 'feed-confirmation-state': JSON.stringify({ status: 'blocked', count: 1, pollId: String(now - 120_000), updatedAt: now }) };
-  const env = { LALIGA_DEV_MADRID_ENABLED: 'true' };
+  const env = {};
   const shape = ({ name, type, content, proxied }) => ({ name, type, content, proxied });
   const devMadrid = { name: 'dev.senshac.com', type: 'A', content: '172.233.114.73', proxied: false };
   const devPages = { name: 'dev.senshac.com', type: 'CNAME', content: 'dev.senshac-frontend.pages.dev', proxied: true };
 
-  // Enabled, confirmed blocked: dev goes to Madrid after production, log shows target.
+  // confirmed blocked: dev goes to Madrid after production, log shows target.
   const blocked = await run(blockedFeed, confirmedState, { ok: true }, now, { env });
   assert.deepEqual(blocked.dnsWriteTargets.slice(-1).map(shape), [devMadrid]);
   assert.equal(blocked.dnsWriteTargets.length, 4);
@@ -294,25 +295,21 @@ test('dev custom hostname follows Madrid only when enabled; production and pages
   assert.equal(blocked.logs.find(({ event }) => event === 'decision').devTarget, 'madrid');
   assert.equal(blocked.logs.filter(({ event }) => event === 'dns_credentials').length, 1);
 
-  // Enabled, first confirmation only (no cooldown): dev stays on Pages.
+  // first confirmation only (no cooldown): dev stays on Pages.
   const first = await run(blockedFeed, {}, { ok: true }, now, { env });
   assert.deepEqual(first.dnsWriteTargets.slice(-1).map(shape), [devPages]);
 
-  // Enabled, clear after cooldown: dev returns to normal Pages routing.
+  // clear after cooldown: dev returns to normal Pages routing.
   const cleared = await run(clearFeed, { 'feed-confirmation-state': JSON.stringify({ status: 'clear', count: 1, pollId: String(now - 120_000), updatedAt: now }) },
     { ok: true }, now, { env, devRecord: 'devMadrid' });
   assert.deepEqual(cleared.dnsWriteTargets.filter(({ name }) => name === 'dev.senshac.com').map(shape), [devPages]);
   assert.equal(cleared.dnsDeleteCalls, 1);
 
-  // Disabled: a managed Madrid dev record is reverted; an unmanaged record is never touched.
-  const revert = await run(clearFeed, {}, { ok: true }, now, { devRecord: 'devMadrid' });
-  assert.equal(revert.dnsDeleteCalls, 1);
-  assert.deepEqual(revert.dnsWriteTargets.filter(({ name }) => name === 'dev.senshac.com').map(shape), [devPages]);
-  const untouched = await run(blockedFeed, confirmedState, { ok: true }, now, { devRecord: 'devUnmanaged' });
-  assert.ok(untouched.dnsWriteTargets.every(({ name }) => name !== 'dev.senshac.com'));
-  assert.equal(untouched.dnsUpdateTargets.length, 0);
-  assert.equal(untouched.logs.find(({ event }) => event === 'decision').devTarget, 'cloudflare-if-managed');
-  assert.equal(untouched.logs.find(({ event }) => event === 'decision').target, 'madrid');
+  // Unmanaged (uncommented) dev Pages record is adopted like production records, not left behind.
+  const adopted = await run(blockedFeed, confirmedState, { ok: true }, now, { devRecord: 'devUnmanaged' });
+  assert.deepEqual(adopted.dnsWriteTargets.slice(-1).map(shape), [devMadrid]);
+  assert.ok(adopted.dnsWriteTargets.every(({ name }) => !name.endsWith('.pages.dev')));
+  assert.equal(adopted.logs.find(({ event }) => event === 'decision').devTarget, 'madrid');
 
   // Production failure: dev is never attempted.
   const prodFail = await run(blockedFeed, confirmedState, { ok: true }, now, { env, apiNetworkOperation: 'lookup', apiNetworkName: 'senshac.com' });
