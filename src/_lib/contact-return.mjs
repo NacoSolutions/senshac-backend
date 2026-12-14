@@ -2,6 +2,17 @@ const PRODUCTION_PAGES_ORIGIN = "https://senshac-frontend.pages.dev";
 const TRUSTED_ORIGINS = new Set(["https://senshac.com", PRODUCTION_PAGES_ORIGIN]);
 const TRUSTED_PREVIEW_ORIGIN = /^https:\/\/(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+senshac-frontend\.pages\.dev$/;
 
+// Preview Workers set PREVIEW_RETURN_ORIGIN to exactly one https origin; invalid values are ignored.
+export function previewReturnOrigin(env) {
+  const value = env?.APP_ENV === "preview" ? env.PREVIEW_RETURN_ORIGIN : null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.origin === value ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function isTrustedContactOrigin(value) {
   try {
     const url = new URL(value);
@@ -23,7 +34,9 @@ export function contactReturnPaths(lang) {
   ]);
 }
 
-export function safeContactReturnUrl(request, lang, fallback = `/${lang}/contact`) {
+export function safeContactReturnUrl(request, lang, fallback = `/${lang}/contact`, env = null) {
+  const isPreview = env?.APP_ENV === "preview";
+  const extraOrigin = previewReturnOrigin(env);
   const requestOrigin = new URL(request.url).origin;
   const allowedPaths = contactReturnPaths(lang);
   for (const headerName of ["Origin", "Referer"]) {
@@ -31,7 +44,8 @@ export function safeContactReturnUrl(request, lang, fallback = `/${lang}/contact
     if (!value) continue;
     try {
       const candidate = new URL(value);
-      const trustedOrigin = candidate.origin === requestOrigin || isTrustedContactOrigin(candidate.origin);
+      const trustedOrigin = candidate.origin === requestOrigin ||
+        (isPreview ? candidate.origin === extraOrigin : isTrustedContactOrigin(candidate.origin));
       if (
         trustedOrigin &&
         allowedPaths.has(candidate.pathname) &&
