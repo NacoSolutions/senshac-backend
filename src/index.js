@@ -1,3 +1,5 @@
+import { previewReturnOrigin } from './_lib/contact-return.mjs';
+
 function json(body, status = 200) {
   return new Response(JSON.stringify(body, null, 2), {
     status,
@@ -27,14 +29,14 @@ function oauthPopupHtml(provider, status, content) {
 }
 
 const corsOrigins = ['https://senshac.com', 'https://senshac-frontend.pages.dev'];
-function corsHeaders(request) {
+function corsHeaders(request, env) {
   const origin = request.headers.get('Origin') || '';
-  const allowed = corsOrigins.includes(origin) || /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.senshac-frontend\.pages\.dev$/.test(origin);
+  const allowed = env?.APP_ENV === 'preview' ? origin !== '' && origin === previewReturnOrigin(env) : corsOrigins.includes(origin) || /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)*\.senshac-frontend\.pages\.dev$/.test(origin);
   return allowed ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' } : {};
 }
-function withCors(response, request) {
+function withCors(response, request, env) {
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(corsHeaders(request))) headers.set(key, value);
+  for (const [key, value] of Object.entries(corsHeaders(request, env))) headers.set(key, value);
   return new Response(response.body, { status: response.status, headers });
 }
 async function handleInquiry(request, env) {
@@ -43,9 +45,9 @@ async function handleInquiry(request, env) {
   const lang = path.split('/')[1];
   const module = path === '/api/inquiry' ? await import('./api/inquiry.js') : await import(`./${lang}/api/contact.js`);
   const context = { request, env, params: { lang } };
-  if (request.method === 'OPTIONS') return withCors(module.onRequestOptions?.(context) || new Response(null, { status: 204 }), request);
+  if (request.method === 'OPTIONS') return withCors(module.onRequestOptions?.(context) || new Response(null, { status: 204 }), request, env);
   const handler = module[`onRequest${request.method[0]}${request.method.slice(1).toLowerCase()}`] || module.onRequest;
-  return withCors(handler ? await handler(context) : json({ ok: false, error: 'method-not-allowed' }, 405), request);
+  return withCors(handler ? await handler(context) : json({ ok: false, error: 'method-not-allowed' }, 405), request, env);
 }
 const LALIGA_FEED_URL = 'https://hayahora.futbol/estado/data.json';
 const LALIGA_STATE_KEY = 'last-blocked-poll';
@@ -516,9 +518,13 @@ async function prunePagesDeployments(env) {
   return { ok: true, total: all.length, deleted, kept: Math.min(all.length, 20) };
 }
 
+// Preview Workers expose only the form endpoints and health; no OAuth, media, or DNS surface.
+const PREVIEW_ROUTES = new Set(['/health', '/api/inquiry', '/api/consultation', '/api/consultation/availability', '/en/api/contact', '/es/api/contact', '/ca/api/contact', '/en/contact', '/es/contact', '/ca/contact']);
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (env.APP_ENV === 'preview' && !PREVIEW_ROUTES.has(url.pathname)) return json({ ok: false, error: 'not-found' }, 404);
     if (['/api/consultation', '/api/consultation/availability'].includes(url.pathname) && ['GET', 'POST', 'OPTIONS'].includes(request.method)) {
       return handleConsultation(request, env);
     }
@@ -529,7 +535,7 @@ export default {
       return json({ ok: true, service: 'senshac-backend' });
     }
     if (request.method === 'OPTIONS' && ['/api/inquiry', '/en/api/contact', '/es/api/contact', '/ca/api/contact'].includes(url.pathname)) {
-      return withCors(new Response(null, { status: 204 }), request);
+      return withCors(new Response(null, { status: 204 }), request, env);
     }
     if (request.method === 'GET' && url.pathname === '/auth') {
       return handleAuth(request, env);
@@ -543,13 +549,14 @@ export default {
     if (['/en/contact', '/es/contact', '/ca/contact'].includes(url.pathname) && ['POST', 'OPTIONS'].includes(request.method)) {
       const lang = url.pathname.split('/')[1];
       const module = await import(`./${lang}/api/contact.js`);
-      if (request.method === 'OPTIONS') return withCors(new Response(null, { status: 204 }), request);
-      return withCors(await module.onRequestPost({ request, env, params: { lang } }), request);
+      if (request.method === 'OPTIONS') return withCors(new Response(null, { status: 204 }), request, env);
+      return withCors(await module.onRequestPost({ request, env, params: { lang } }), request, env);
     }
     return json({ ok: false, error: 'not-found' }, 404);
   },
 
   async scheduled(event, env, ctx) {
+    if (env.APP_ENV === 'preview') return;
     if (event.cron === '*/2 * * * *') {
       const scheduledTime = Number.isFinite(event.scheduledTime) ? event.scheduledTime : null;
       const log = (name, details = {}) => console.log(JSON.stringify({ component: 'laliga-dns', event: name, scheduledTime, ...details }));

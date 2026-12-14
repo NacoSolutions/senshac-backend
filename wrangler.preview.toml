@@ -1,0 +1,20 @@
+# Isolated preview Worker for approved form tests. Deploy only with:
+#   wrangler deploy --config wrangler.preview.toml
+# Separate Worker name => no overlap with production "senshac-backend".
+# Deliberately NO kv_namespaces, r2_buckets, [triggers] crons, routes, or CLOUDFLARE_API_TOKEN.
+name = "senshac-backend-preview"
+main = "src/index.js"
+compatibility_date = "2026-06-06"
+account_id = "41d4ea19fb0990f630257332c927aedb"
+workers_dev = true
+preview_urls = false
+
+[vars]
+APP_ENV = "preview"
+# Only extra origin allowed for form return redirects and CORS (exact https origin, no path).
+PREVIEW_RETURN_ORIGIN = "https://dev.senshac-frontend.pages.dev"
+
+# Secrets (set on THIS Worker only, never reuse production values):
+#   RESEND_API_KEY (dedicated, restricted), CONTACT_EMAIL (approved test recipient),
+#   TURNSTILE_SECRET_KEY (dedicated preview widget) , optional CONTACT_FROM.
+# Do NOT set ALLOW_UNVERIFIED_TURNSTILE on a public preview.

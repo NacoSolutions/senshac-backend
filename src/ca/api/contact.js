@@ -35,7 +35,7 @@ function sendEmail(env, { reply_to, subject, text, attachments }) {
 
 export async function onRequestPost({ request, params, env }) {
   const lang = ["es", "ca", "en"].includes(params.lang) ? params.lang : "es";
-  let returnUrl = safeContactReturnUrl(request, lang);
+  let returnUrl = safeContactReturnUrl(request, lang, `/${lang}/contact`, env);
   const redirect = (error, success = false, situation, service) => {
     returnUrl.searchParams.delete("contact_error");
     returnUrl.searchParams.delete("contact_success");
@@ -55,7 +55,7 @@ export async function onRequestPost({ request, params, env }) {
     const token = String(form.get("cf-turnstile-response") || "").trim();
     const mode = String(form.get("mode") || "").trim();
     if (mode === "consultation") {
-      returnUrl = safeContactReturnUrl(request, lang, `/${lang}/consultation`);
+      returnUrl = safeContactReturnUrl(request, lang, `/${lang}/consultation`, env);
       const v = await validateConsultationPayload(form);
       if (!v.ok) return redirect(v.error === "invalid-file" ? "invalidFile" : v.error === "invalid-email" ? "invalidEmail" : "missingFields");
       if (!(await verifyTurnstile(token, request.headers.get("CF-Connecting-IP"), env))) return redirect("turnstileFailed");
