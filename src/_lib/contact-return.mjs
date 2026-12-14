@@ -34,29 +34,36 @@ export function contactReturnPaths(lang) {
   ]);
 }
 
+function parseOrigin(value) {
+  if (!value) return null;
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+// Exact allowlisted Referer path wins. Browsers using strict-origin-when-cross-origin send origin-only
+// Origin/Referer; then the handler-provided localized fallback path is used on the validated browser origin.
+// Only origins from a fixed allowlist (or the request's own origin) are ever emitted; paths never come from headers
+// unless they exactly match the allowlist.
 export function safeContactReturnUrl(request, lang, fallback = `/${lang}/contact`, env = null) {
   const isPreview = env?.APP_ENV === "preview";
   const extraOrigin = previewReturnOrigin(env);
   const requestOrigin = new URL(request.url).origin;
   const allowedPaths = contactReturnPaths(lang);
-  for (const headerName of ["Origin", "Referer"]) {
-    const value = request.headers.get(headerName);
-    if (!value) continue;
-    try {
-      const candidate = new URL(value);
-      const trustedOrigin = candidate.origin === requestOrigin ||
-        (isPreview ? candidate.origin === extraOrigin : isTrustedContactOrigin(candidate.origin));
-      if (
-        trustedOrigin &&
-        allowedPaths.has(candidate.pathname) &&
-        (headerName !== "Origin" || candidate.pathname === "/")
-      ) {
-        const targetOrigin = candidate.origin === requestOrigin ? requestOrigin : candidate.origin;
-        return new URL(`${candidate.pathname}${candidate.search}`, targetOrigin);
-      }
-    } catch {
-      // Invalid browser metadata falls back to the localized contact page.
-    }
+  const isTrusted = (origin) =>
+    origin === requestOrigin || (isPreview ? origin === extraOrigin : isTrustedContactOrigin(origin));
+
+  const origin = parseOrigin(request.headers.get("Origin"));
+  const referer = parseOrigin(request.headers.get("Referer"));
+  const trustedOrigin = origin && isTrusted(origin.origin) ? origin.origin : null;
+  // A Referer that disagrees with a trusted Origin header is ignored.
+  const refererUsable = referer && isTrusted(referer.origin) && (!trustedOrigin || referer.origin === trustedOrigin);
+
+  if (refererUsable && allowedPaths.has(referer.pathname)) {
+    return new URL(`${referer.pathname}${referer.search}`, referer.origin);
   }
-  return new URL(fallback, requestOrigin);
+  const fallbackOrigin = trustedOrigin ?? (refererUsable ? referer.origin : requestOrigin);
+  return new URL(fallback, fallbackOrigin);
 }
