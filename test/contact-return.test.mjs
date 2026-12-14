@@ -28,11 +28,13 @@ test('rejects untrusted or deceptive origins', () => {
 test('allows only expected localized contact and consultation paths', () => {
   assert.deepEqual([...contactReturnPaths('en')], [
     '/en/contact',
+    '/en/contact/',
     '/en/contact/guided/',
     '/en/consultation',
+    '/en/consultation/',
     '/en/methods/consultation',
   ]);
-  for (const path of ['/en/contact/', '/en/contact/guided', '/en/admin', '//evil.example']) {
+  for (const path of ['/en/contact/guided', '/en/contact//', '/en/consultation//', '/es/contact/', '/en/admin', '//evil.example']) {
     const request = new Request(backendUrl, { headers: { Referer: `https://senshac.com${path}` } });
     assert.equal(safeContactReturnUrl(request, 'en').pathname, '/en/contact', path);
   }
@@ -93,4 +95,53 @@ test('contact preflight rejects untrusted origins', async () => {
   }), {});
   assert.equal(response.status, 204);
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+});
+
+test('accepts canonical trailing-slash returns for every language and trusted host', () => {
+  for (const lang of ['en', 'es', 'ca']) for (const page of ['contact', 'consultation']) {
+    for (const origin of ['https://senshac.com', 'https://senshac-frontend.pages.dev', 'https://pr-119.senshac-frontend.pages.dev']) {
+      for (const path of [`/${lang}/${page}/`, `/${lang}/${page}`]) {
+        const request = new Request(`https://api.senshac.com/${lang}/api/contact`, { headers: { Referer: `${origin}${path}?x=1` } });
+        const url = safeContactReturnUrl(request, lang);
+        assert.equal(url.href, `${origin}${path}?x=1`);
+        url.searchParams.set('contact_success', '1');
+        assert.equal(url.pathname, path);
+      }
+    }
+  }
+});
+
+test('malicious return inputs fall back to localized contact on the backend origin', () => {
+  for (const referer of [
+    'https://evil.example/en/contact/',
+    'https://senshac.com.evil.example/en/consultation/',
+    'https://senshac.com@evil.example/en/contact/',
+    'https://senshac.com/en/contact/../admin',
+    'https://senshac.com/en/contact%2F..%2Fadmin',
+    'https://senshac.com//evil.example/en/contact/',
+    'javascript:alert(1)',
+    '//evil.example/en/contact/',
+    'https://dev.senshac.com/en/contact/',
+  ]) {
+    const request = new Request('https://api.senshac.com/en/api/contact', { headers: { Referer: referer } });
+    assert.equal(safeContactReturnUrl(request, 'en').href, 'https://api.senshac.com/en/contact', referer);
+  }
+});
+
+test('discovery JSON advertises the api host inquiry endpoint', async () => {
+  const response = await worker.fetch(new Request('https://api.senshac.com/api/inquiry'), {});
+  assert.equal((await response.json()).endpoint, 'https://api.senshac.com/api/inquiry');
+});
+
+test('POST /{lang}/api/contact redirects validation errors to the canonical trailing-slash page', async () => {
+  for (const lang of ['en', 'es', 'ca']) for (const mode of ['direct', 'consultation']) {
+    const page = mode === 'direct' ? 'contact' : 'consultation';
+    const body = new FormData();
+    body.set('mode', mode);
+    const response = await worker.fetch(new Request(`https://api.senshac.com/${lang}/api/contact`, {
+      method: 'POST', body, headers: { Referer: `https://senshac.com/${lang}/${page}/` },
+    }), {});
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('Location'), `https://senshac.com/${lang}/${page}/?contact_error=missingFields`);
+  }
 });
