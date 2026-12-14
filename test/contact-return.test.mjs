@@ -145,3 +145,53 @@ test('POST /{lang}/api/contact redirects validation errors to the canonical trai
     assert.equal(response.headers.get('Location'), `https://senshac.com/${lang}/${page}/?contact_error=missingFields`);
   }
 });
+
+const previewEnv = { APP_ENV: 'preview', PREVIEW_RETURN_ORIGIN: 'https://dev.senshac-frontend.pages.dev' };
+
+test('preview return origin is trusted only when APP_ENV is preview', () => {
+  const request = new Request('https://x.workers.dev/en/api/contact', { headers: { Referer: `${previewEnv.PREVIEW_RETURN_ORIGIN}/en/contact/?a=1` } });
+  assert.equal(safeContactReturnUrl(request, 'en', '/en/contact', previewEnv).href, `${previewEnv.PREVIEW_RETURN_ORIGIN}/en/contact/?a=1`);
+  assert.equal(safeContactReturnUrl(request, 'en', '/en/contact', { PREVIEW_RETURN_ORIGIN: previewEnv.PREVIEW_RETURN_ORIGIN }).origin, previewEnv.PREVIEW_RETURN_ORIGIN); // non-preview: pages.dev wildcard still applies
+  const prod = new Request('https://x.workers.dev/en/api/contact', { headers: { Referer: 'https://senshac.com/en/contact/' } });
+  assert.equal(safeContactReturnUrl(prod, 'en', '/en/contact', previewEnv).origin, 'https://x.workers.dev', 'preview must not return to production origin');
+  for (const bad of ['http://dev.senshac-frontend.pages.dev', 'https://evil.example/path', '*', 'https://evil.example/']) {
+    const other = new Request('https://x.workers.dev/en/api/contact', { headers: { Referer: 'https://evil.example/en/contact/' } });
+    assert.equal(safeContactReturnUrl(other, 'en', '/en/contact', { APP_ENV: 'preview', PREVIEW_RETURN_ORIGIN: bad }).origin, 'https://x.workers.dev', bad);
+  }
+});
+
+test('preview worker exposes only form routes, scopes CORS, and skips cron', async () => {
+  for (const path of ['/auth', '/callback', '/api/media/upload']) {
+    const res = await worker.fetch(new Request(`https://x.workers.dev${path}`, { method: 'POST' }), previewEnv);
+    assert.equal(res.status, 404, path);
+  }
+  assert.equal((await worker.fetch(new Request('https://x.workers.dev/health'), previewEnv)).status, 200);
+  const ok = await worker.fetch(new Request('https://x.workers.dev/en/contact', { method: 'OPTIONS', headers: { Origin: previewEnv.PREVIEW_RETURN_ORIGIN } }), previewEnv);
+  assert.equal(ok.headers.get('Access-Control-Allow-Origin'), previewEnv.PREVIEW_RETURN_ORIGIN);
+  const no = await worker.fetch(new Request('https://x.workers.dev/en/contact', { method: 'OPTIONS', headers: { Origin: 'https://senshac.com' } }), previewEnv);
+  assert.equal(no.headers.get('Access-Control-Allow-Origin'), null);
+  let touched = false;
+  const env = { ...previewEnv, get LALIGA_STATE() { touched = true; return {}; } };
+  await worker.scheduled({ cron: '*/2 * * * *', scheduledTime: Date.now() }, env, { waitUntil() { touched = true; } });
+  assert.equal(touched, false);
+});
+
+test('preview contact form mock: redirects to preview origin, sends via mocked Resend only', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push({ url: String(url), to: JSON.parse(init.body).to }); return new Response('{"id":"mock"}', { status: 200 }); };
+  try {
+    const form = new FormData();
+    for (const [k, v] of Object.entries({ mode: 'direct', name: 'Test', email: 'a@example.com', message: 'hello there, mock', privacy: 'accepted', 'cf-turnstile-response': 't' })) form.set(k, v);
+    const env = { ...previewEnv, RESEND_API_KEY: 'mock', CONTACT_EMAIL: 'recipient@example.com' };
+    const res = await worker.fetch(new Request('https://x.workers.dev/en/api/contact', { method: 'POST', body: form, headers: { Referer: `${previewEnv.PREVIEW_RETURN_ORIGIN}/en/contact/` } }), env);
+    assert.equal(res.status, 303);
+    assert.equal(new URL(res.headers.get('Location')).origin, previewEnv.PREVIEW_RETURN_ORIGIN);
+    // No Turnstile secret + no override => fail closed, no email.
+    assert.equal(calls.length, 0);
+    assert.match(res.headers.get('Location'), /contact_error=/);
+    const ok = await worker.fetch(new Request('https://x.workers.dev/en/api/contact', { method: 'POST', body: form, headers: { Referer: `${previewEnv.PREVIEW_RETURN_ORIGIN}/en/contact/` } }), { ...env, ALLOW_UNVERIFIED_TURNSTILE: 'true' });
+    assert.match(ok.headers.get('Location'), /contact_success=1/);
+    assert.deepEqual(calls.map((c) => [c.url, c.to]), [['https://api.resend.com/emails', 'recipient@example.com']]);
+  } finally { globalThis.fetch = realFetch; }
+});
