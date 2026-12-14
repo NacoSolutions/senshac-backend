@@ -12,10 +12,13 @@ export function isTrustedContactOrigin(value) {
 }
 
 export function contactReturnPaths(lang) {
+  // Astro canonical (trailing slash) and legacy (bare) forms; exact matches only.
   return new Set([
     `/${lang}/contact`,
+    `/${lang}/contact/`,
     `/${lang}/contact/guided/`,
     `/${lang}/consultation`,
+    `/${lang}/consultation/`,
     `/${lang}/methods/consultation`,
   ]);
 }
