@@ -116,15 +116,24 @@ test('malicious return inputs fall back to localized contact on the backend orig
     'https://evil.example/en/contact/',
     'https://senshac.com.evil.example/en/consultation/',
     'https://senshac.com@evil.example/en/contact/',
-    'https://senshac.com/en/contact/../admin',
-    'https://senshac.com/en/contact%2F..%2Fadmin',
-    'https://senshac.com//evil.example/en/contact/',
     'javascript:alert(1)',
     '//evil.example/en/contact/',
     'https://dev.senshac.com/en/contact/',
   ]) {
     const request = new Request('https://api.senshac.com/en/api/contact', { headers: { Referer: referer } });
     assert.equal(safeContactReturnUrl(request, 'en').href, 'https://api.senshac.com/en/contact', referer);
+  }
+});
+
+test('trusted-origin referers with non-allowlisted paths use the fallback path on that origin only', () => {
+  for (const referer of [
+    'https://senshac.com/en/contact/../admin',
+    'https://senshac.com/en/contact%2F..%2Fadmin',
+    'https://senshac.com//evil.example/en/contact/',
+    'https://senshac.com/en/admin',
+  ]) {
+    const request = new Request('https://api.senshac.com/en/api/contact', { headers: { Referer: referer } });
+    assert.equal(safeContactReturnUrl(request, 'en').href, 'https://senshac.com/en/contact', referer);
   }
 });
 
@@ -194,4 +203,58 @@ test('preview contact form mock: redirects to preview origin, sends via mocked R
     assert.match(ok.headers.get('Location'), /contact_success=1/);
     assert.deepEqual(calls.map((c) => [c.url, c.to]), [['https://api.resend.com/emails', 'recipient@example.com']]);
   } finally { globalThis.fetch = realFetch; }
+});
+
+test('origin-only Origin/Referer (strict-origin-when-cross-origin) returns to trusted origin with handler fallback', () => {
+  for (const origin of ['https://senshac.com', 'https://senshac-frontend.pages.dev', 'https://feature.senshac-frontend.pages.dev'])
+    for (const headers of [{ Origin: origin, Referer: `${origin}/` }, { Origin: origin }, { Referer: `${origin}/` }])
+      for (const [fallback, path] of [['/en/contact', '/en/contact'], ['/en/consultation', '/en/consultation']]) {
+        const request = new Request('https://api.senshac.com/en/api/contact', { method: 'POST', headers });
+        assert.equal(safeContactReturnUrl(request, 'en', fallback).href, `${origin}${path}`, JSON.stringify(headers));
+      }
+});
+
+test('exact Referer path wins over fallback; mismatched Referer origin is ignored', () => {
+  const exact = new Request('https://api.senshac.com/en/api/contact', {
+    headers: { Origin: 'https://senshac.com', Referer: 'https://senshac.com/en/consultation/?x=1' },
+  });
+  assert.equal(safeContactReturnUrl(exact, 'en').href, 'https://senshac.com/en/consultation/?x=1');
+  const mismatch = new Request('https://api.senshac.com/en/api/contact', {
+    headers: { Origin: 'https://senshac.com', Referer: 'https://senshac-frontend.pages.dev/en/contact/' },
+  });
+  assert.equal(safeContactReturnUrl(mismatch, 'en', '/en/consultation').href, 'https://senshac.com/en/consultation');
+});
+
+test('untrusted origins never become the redirect origin', () => {
+  for (const headers of [
+    { Origin: 'https://evil.example', Referer: 'https://evil.example/' },
+    { Origin: 'https://evil.example', Referer: 'https://senshac.com.evil.example/en/contact/' },
+    { Origin: 'null' },
+    { Origin: 'https://dev.senshac.com' },
+    { Origin: 'https://senshac.com@evil.example' },
+  ]) {
+    const request = new Request('https://api.senshac.com/en/api/contact', { headers });
+    assert.equal(safeContactReturnUrl(request, 'en', '/en/consultation').href, 'https://api.senshac.com/en/consultation', JSON.stringify(headers));
+  }
+});
+
+test('preview stays exact-origin scoped for origin-only headers', () => {
+  const req = (origin) => new Request('https://senshac-backend-preview.x.workers.dev/en/api/contact', { headers: { Origin: origin, Referer: `${origin}/` } });
+  assert.equal(safeContactReturnUrl(req('https://dev.senshac-frontend.pages.dev'), 'en', '/en/contact', previewEnv).href, 'https://dev.senshac-frontend.pages.dev/en/contact');
+  for (const o of ['https://senshac.com', 'https://other.senshac-frontend.pages.dev', 'https://senshac-frontend.pages.dev'])
+    assert.equal(safeContactReturnUrl(req(o), 'en', '/en/contact', previewEnv).origin, 'https://senshac-backend-preview.x.workers.dev', o);
+});
+
+test('POST contact and consultation with origin-only headers redirect to trusted origin, never Worker host', async () => {
+  for (const lang of ['en', 'es', 'ca']) for (const mode of ['direct', 'consultation']) {
+    const page = mode === 'direct' ? 'contact' : 'consultation';
+    for (const headers of [{ Origin: 'https://senshac.com', Referer: 'https://senshac.com/' }, { Origin: 'https://senshac.com' }]) {
+      const body = new FormData(); body.set('mode', mode);
+      const res = await worker.fetch(new Request(`https://api.senshac.com/${lang}/api/contact`, { method: 'POST', body, headers }), {});
+      assert.equal(res.headers.get('Location'), `https://senshac.com/${lang}/${page}?contact_error=missingFields`);
+    }
+    const body = new FormData(); body.set('mode', mode);
+    const bad = await worker.fetch(new Request(`https://api.senshac.com/${lang}/api/contact`, { method: 'POST', body, headers: { Origin: 'https://evil.example', Referer: 'https://evil.example/' } }), {});
+    assert.equal(bad.headers.get('Location'), `https://api.senshac.com/${lang}/${page}?contact_error=missingFields`);
+  }
 });
