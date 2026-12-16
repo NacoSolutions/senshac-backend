@@ -7,6 +7,15 @@ account_id = "41d4ea19fb0990f630257332c927aedb"
 binding = "MEDIA_RAW"
 bucket_name = "senshac-media-raw"
 
+[[r2_buckets]]
+binding = "OG_MEDIA"
+bucket_name = "senshac-media-prod"
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = true
+
 [triggers]
 crons = ["0 3 * * SUN", "0 15 * * *", "*/2 * * * *"]
 
@@ -19,6 +28,10 @@ binding = "LALIGA_STATE"
 id = "e636c559e45e4b8e8a12f8d03d753434"
 
 # CLOUDFLARE_API_TOKEN must be configured as a Worker secret with DNS edit and Pages deployment permissions.
+
+[previews]
+# Intentionally no preview R2 buckets: never expose production media storage to Preview Workers.
+r2_buckets = []
 
 [previews.vars]
 APP_ENV = "development"
