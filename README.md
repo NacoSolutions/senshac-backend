@@ -2,9 +2,15 @@
 
 Cloudflare Worker API for contact inquiries, consultation booking, media uploads, and LaLiga DNS automation.
 
+## Authenticated Open Graph cards
+
+`POST /api/og-cards/generate` accepts `Authorization: Bearer <OG_CARD_API_TOKEN>` and a JSON body containing `cards` for exactly `en`, `es`, and `ca`, each with a `tagline` and `headline`. It generates immutable 1200×630 PNGs and returns `{ "cards": { "<locale>": { "key": "...", "url": "https://media.senshac.com/...", "contentHash": "..." } } }`. Invalid credentials and malformed input are rejected; there is no public rendering route.
+
+The Worker reads Sinteca Regular and Semibold fonts, the white wordmark, and homepage hero from the existing `senshac-media-prod` bucket through the top-level `OG_MEDIA` production binding. Preview configuration explicitly sets `previews.r2_buckets = []`, so Previews cannot write to production media; the generation endpoint responds with `503 service-unavailable` until a separate development media bucket is provisioned and safely bound. Configure `OG_CARD_API_TOKEN` as a Worker secret in the intended environment before use; do not put it in `wrangler.toml`, source, or request logs. No new bucket or credential is configured here. Generated PNGs are stored at `images/og/v1/<locale>/<contentHash>.png` with `image/png` and immutable one-year cache metadata.
+
 ## Development Worker Preview
 
-The repository does not include a package manifest or lockfile. Worker Previews require Wrangler 4.135.0 or later; the available Wrangler version during this change was 4.156.0. Use a current Wrangler explicitly, for example:
+The repository uses Bun and commits `bun.lock`; run `bun install --frozen-lockfile`. Build and validate the Worker bundle without deploying using `bun run build`, which runs Wrangler's dry-run deployment build.
 
 ```sh
 npx wrangler@4.156.0 preview --name dev
@@ -63,7 +69,7 @@ Use a development Google account/calendar/Drive folder. `DEV_GOOGLE_CALENDAR_ID`
 
 ### Preview isolation
 
-`[previews.vars]` configures only the Preview. It declares `APP_ENV = "development"` and no resource bindings. Production top-level resources remain unchanged. The Preview intentionally has no Cron Triggers, production DNS/Pages cleanup behavior, `LALIGA_STATE` KV binding, or `MEDIA_RAW` R2 binding. Media upload therefore remains unavailable until a separate development R2 bucket is provisioned and bound under the Preview configuration; do not bind the production `senshac-media-raw` bucket. No remote resources, routes, or domains are created by this repository configuration.
+`[previews.vars]` configures only the Preview and declares `APP_ENV = "development"`. `previews.r2_buckets` is explicitly an empty list, so Preview has no `OG_MEDIA`, `MEDIA_RAW`, or `LALIGA_STATE` bindings and cannot touch production storage. The authenticated OG-card endpoint returns `503 service-unavailable` in Preview until a separate development media bucket is provisioned and bound; media upload likewise remains unavailable until its own development bucket is configured. Do not bind either production bucket to Preview. The Preview also has no Cron Triggers or production DNS/Pages cleanup behavior. No remote resources, routes, or domains are created by this repository configuration.
 
 Do not configure `CLOUDFLARE_API_TOKEN`, `RESEND_API_KEY`, production Turnstile/GitHub credentials, production Google credentials, or production storage bindings on the `dev` Preview. Email in this branch uses Gmail only and returns service unavailable when its required credentials are missing; it does not fall back to Resend.
 

@@ -1,3 +1,4 @@
+import { handleOgCardGenerate } from './_lib/og-cards.js';
 import { environmentValue } from './_lib/environment.js';
 
 function json(body, status = 200) {
@@ -296,6 +297,7 @@ async function prunePagesDeployments(env) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/og-cards/generate') return handleOgCardGenerate(request, env);
     if (['/api/consultation', '/api/consultation/availability'].includes(url.pathname) && ['GET', 'POST', 'OPTIONS'].includes(request.method)) {
       return handleConsultation(request, env);
     }
