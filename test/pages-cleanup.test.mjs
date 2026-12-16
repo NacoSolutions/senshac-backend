@@ -4,28 +4,43 @@ import test from 'node:test';
 import worker from '../src/index.js';
 import { onRequestOptions } from '../src/_lib/consultation.js';
 
+const fixedDevOrigin = 'https://dev.senshac-frontend.pages.dev';
 const previewOrigin = 'https://feature-branch.senshac-frontend.pages.dev';
 
-test('inquiry preflight allows senshac-frontend Pages previews', async () => {
-  const response = await worker.fetch(new Request('https://api.senshac.com/api/inquiry', {
-    method: 'OPTIONS',
-    headers: { Origin: previewOrigin },
+async function inquiryOptions(origin) {
+  return worker.fetch(new Request('https://api.senshac.com/api/inquiry', {
+    method: 'OPTIONS', headers: { Origin: origin },
   }), {});
+}
 
-  assert.equal(response.status, 204);
-  assert.equal(response.headers.get('Access-Control-Allow-Origin'), previewOrigin);
-});
-
-test('consultation preflight allows senshac-frontend Pages previews', async () => {
-  const response = await onRequestOptions({
+async function consultationOptions(origin) {
+  return onRequestOptions({
     request: new Request('https://api.senshac.com/api/consultation', {
-      method: 'OPTIONS',
-      headers: { Origin: previewOrigin },
+      method: 'OPTIONS', headers: { Origin: origin },
     }),
   });
+}
 
-  assert.equal(response.status, 204);
-  assert.equal(response.headers.get('Access-Control-Allow-Origin'), previewOrigin);
+test('inquiry preflight allows fixed origins and rejects arbitrary Pages previews', async () => {
+  for (const origin of [fixedDevOrigin, 'https://dev.senshac.com', 'https://senshac.com']) {
+    const response = await inquiryOptions(origin);
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), origin);
+  }
+  const rejected = await inquiryOptions(previewOrigin);
+  assert.equal(rejected.status, 204);
+  assert.equal(rejected.headers.get('Access-Control-Allow-Origin'), null);
+});
+
+test('consultation preflight allows fixed origins and rejects arbitrary Pages previews', async () => {
+  for (const origin of [fixedDevOrigin, 'https://dev.senshac.com', 'https://senshac.com']) {
+    const response = await consultationOptions(origin);
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), origin);
+  }
+  const rejected = await consultationOptions(previewOrigin);
+  assert.equal(rejected.status, 204);
+  assert.equal(rejected.headers.get('Access-Control-Allow-Origin'), null);
 });
 
 test('scheduled Pages cleanup uses senshac-frontend by default', async () => {
