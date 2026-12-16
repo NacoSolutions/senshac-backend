@@ -11,7 +11,8 @@ const MAX_TAGLINE = 160;
 const MAX_HEADLINE = 500;
 const MEDIA_BASE = 'https://media.senshac.com';
 const ASSETS = {
-  font: 'fonts/sinteca-regular.woff2',
+  fontRegular: 'fonts/sinteca-regular.woff2',
+  fontSemibold: 'fonts/sinteca/f0d31aad8d62d053c99b97190a47e2d246ae227e9e99c6a5d5cff09ac4bf19cd/sinteca-semibold.woff2',
   wordmark: 'images/brand/logo-senshac-white/1200.webp',
   hero: 'images/home/hero/1200.webp',
 };
@@ -44,7 +45,7 @@ function validateCards(payload) {
     const tagline = card.tagline.trim();
     const headline = card.headline.trim();
     if (!tagline || tagline.length > MAX_TAGLINE || !headline || headline.length > MAX_HEADLINE
-        || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(tagline + headline)) return null;
+        || /[\u0000-\u001f\u007f-\u009f]/.test(tagline + headline)) return null;
     cards[locale] = { tagline, headline };
   }
   return cards;
@@ -74,8 +75,12 @@ async function initializeRenderer() {
   await wasmReady;
 }
 
-async function renderCard(locale, copy, font, wordmark, hero) {
-  const fontFace = { name: 'Sinteca', data: font.buffer.slice(font.byteOffset, font.byteOffset + font.byteLength), weight: 400, style: 'normal' };
+async function renderCard(locale, copy, fontRegular, fontSemibold, wordmark, hero) {
+  const fontData = (font) => font.buffer.slice(font.byteOffset, font.byteOffset + font.byteLength);
+  const fontFaces = [
+    { name: 'Sinteca', data: fontData(fontRegular), weight: 400, style: 'normal' },
+    { name: 'Sinteca', data: fontData(fontSemibold), weight: 600, style: 'normal' },
+  ];
   const svg = await satori(h('div', {
     style: {
       width: WIDTH, height: HEIGHT, display: 'flex', position: 'relative', overflow: 'hidden',
@@ -90,7 +95,7 @@ async function renderCard(locale, copy, font, wordmark, hero) {
         h('div', { style: { fontSize: 66, fontWeight: 400, lineHeight: 1.08, letterSpacing: '-0.01em', textShadow: '0 3px 12px rgba(0,0,0,0.75)' }, children: copy.headline }),
       ] }),
     ],
-  }), { width: WIDTH, height: HEIGHT, fonts: [fontFace], lang: locale });
+  }), { width: WIDTH, height: HEIGHT, fonts: fontFaces, lang: locale });
   await initializeRenderer();
   const renderer = new Resvg(svg, { fitTo: { mode: 'width', value: WIDTH }, font: { loadSystemFonts: false } });
   try { return renderer.render().asPng(); } finally { renderer.free(); }
@@ -129,19 +134,20 @@ export async function handleOgCardGenerate(request, env) {
   }
 
   try {
-    const [font, wordmark, hero] = await Promise.all([
-      readAsset(env.OG_MEDIA, ASSETS.font),
+    const [fontRegular, fontSemibold, wordmark, hero] = await Promise.all([
+      readAsset(env.OG_MEDIA, ASSETS.fontRegular),
+      readAsset(env.OG_MEDIA, ASSETS.fontSemibold),
       readAsset(env.OG_MEDIA, ASSETS.wordmark),
       readAsset(env.OG_MEDIA, ASSETS.hero),
     ]);
-    if (new TextDecoder().decode(font.subarray(0, 4)) !== 'wOF2') throw new Error('invalid-font-asset');
+    if (new TextDecoder().decode(fontRegular.subarray(0, 4)) !== 'wOF2' || new TextDecoder().decode(fontSemibold.subarray(0, 4)) !== 'wOF2') throw new Error('invalid-font-asset');
     const results = {};
     for (const locale of LOCALES) {
       const copy = cards[locale];
       const contentHash = await sha256(JSON.stringify({ version: DESIGN_VERSION, locale, ...copy }));
       const key = `images/og/${DESIGN_VERSION}/${locale}/${contentHash}.png`;
       if (!(await env.OG_MEDIA.head(key))) {
-        const png = await renderCard(locale, copy, font, wordmark, hero);
+        const png = await renderCard(locale, copy, fontRegular, fontSemibold, wordmark, hero);
         await saveImmutable(env.OG_MEDIA, key, png, contentHash);
       }
       results[locale] = { key, url: `${MEDIA_BASE}/${key}`, contentHash };
