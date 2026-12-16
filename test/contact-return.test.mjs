@@ -5,13 +5,17 @@ import { contactReturnPaths, isTrustedContactOrigin, safeContactReturnUrl } from
 
 const backendUrl = 'https://api.senshac.com/en/contact';
 
-test('trusts production Senshac and Pages origins plus Pages previews', () => {
+test('trusts fixed Senshac and Pages origins, not arbitrary Pages previews', () => {
   for (const origin of [
     'https://senshac.com',
+    'https://dev.senshac.com',
+    'https://dev.senshac-frontend.pages.dev',
     'https://senshac-frontend.pages.dev',
+  ]) assert.equal(isTrustedContactOrigin(origin), true, origin);
+  for (const origin of [
     'https://feature-branch.senshac-frontend.pages.dev',
     'https://fix-123.preview.senshac-frontend.pages.dev',
-  ]) assert.equal(isTrustedContactOrigin(origin), true, origin);
+  ]) assert.equal(isTrustedContactOrigin(origin), false, origin);
 });
 
 test('rejects untrusted or deceptive origins', () => {
@@ -38,12 +42,12 @@ test('allows only expected localized contact and consultation paths', () => {
   }
 });
 
-test('uses trusted cross-origin referer path and preserves its query', () => {
+test('uses fixed dev Pages referer path and preserves its query', () => {
   const request = new Request(backendUrl, {
-    headers: { Referer: 'https://feature-branch.senshac-frontend.pages.dev/en/contact/guided/?situation=growth&service=integral&keep=1' },
+    headers: { Referer: 'https://dev.senshac-frontend.pages.dev/en/contact/guided/?situation=growth&service=integral&keep=1' },
   });
   const url = safeContactReturnUrl(request, 'en');
-  assert.equal(url.origin, 'https://feature-branch.senshac-frontend.pages.dev');
+  assert.equal(url.origin, 'https://dev.senshac-frontend.pages.dev');
   assert.equal(url.pathname, '/en/contact/guided/');
   assert.equal(url.search, '?situation=growth&service=integral&keep=1');
 });
@@ -73,10 +77,10 @@ test('only uses Origin when it names an allowed localized path root', () => {
   assert.equal(safeContactReturnUrl(request, 'en').href, 'https://senshac.com/en/contact?mode=direct');
 });
 
-test('contact preflight allows bare Pages production origin and previews', async () => {
+test('contact preflight allows only documented fixed origins', async () => {
   for (const origin of [
-    'https://senshac-frontend.pages.dev',
-    'https://feature-branch.senshac-frontend.pages.dev',
+    'https://dev.senshac-frontend.pages.dev',
+    'https://dev.senshac.com',
     'https://senshac.com',
   ]) {
     const response = await worker.fetch(new Request('https://api.senshac.com/en/contact', {
@@ -87,10 +91,17 @@ test('contact preflight allows bare Pages production origin and previews', async
   }
 });
 
-test('contact preflight rejects untrusted origins', async () => {
-  const response = await worker.fetch(new Request('https://api.senshac.com/en/contact', {
-    method: 'OPTIONS', headers: { Origin: 'https://evil.example' },
-  }), {});
-  assert.equal(response.status, 204);
-  assert.equal(response.headers.get('Access-Control-Allow-Origin'), null);
+test('contact preflight rejects arbitrary Pages previews and unconfigured Pages origins', async () => {
+  for (const origin of [
+    'https://evil.example',
+    'https://feature-branch.senshac-frontend.pages.dev',
+    'https://fix-123.preview.senshac-frontend.pages.dev',
+    'https://senshac-frontend.pages.dev',
+  ]) {
+    const response = await worker.fetch(new Request('https://api.senshac.com/en/contact', {
+      method: 'OPTIONS', headers: { Origin: origin },
+    }), {});
+    assert.equal(response.status, 204);
+    assert.equal(response.headers.get('Access-Control-Allow-Origin'), null, origin);
+  }
 });
