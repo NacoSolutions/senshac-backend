@@ -2,9 +2,15 @@
 
 Cloudflare Worker API for contact inquiries, consultation booking, media uploads, and LaLiga DNS automation.
 
+## Authenticated Open Graph cards
+
+`POST /api/og-cards/generate` accepts `Authorization: Bearer <OG_CARD_API_TOKEN>` and a JSON body containing `cards` for exactly `en`, `es`, and `ca`, each with a `tagline` and `headline`. It generates immutable 1200×630 PNGs and returns `{ "cards": { "<locale>": { "key": "...", "url": "https://media.senshac.com/...", "contentHash": "..." } } }`. Invalid credentials and malformed input are rejected; there is no public rendering route.
+
+The Worker reads its font, white wordmark, and homepage hero from `senshac-media-prod` through the `OG_MEDIA` R2 binding. Configure `OG_CARD_API_TOKEN` as a Worker secret in the intended environment before use; do not put it in `wrangler.toml`, source, or request logs. The committed `OG_MEDIA` binding targets the existing `senshac-media-prod` bucket; this change does not create buckets or configure credentials. Generated PNGs are stored at `images/og/v1/<locale>/<contentHash>.png` with `image/png` and immutable one-year cache metadata.
+
 ## Development Worker Preview
 
-The repository does not include a package manifest or lockfile. Worker Previews require Wrangler 4.135.0 or later; the available Wrangler version during this change was 4.156.0. Use a current Wrangler explicitly, for example:
+The repository uses Bun and commits `bun.lock`; run `bun install --frozen-lockfile`. Build and validate the Worker bundle without deploying using `bun run build`, which runs Wrangler's dry-run deployment build.
 
 ```sh
 npx wrangler@4.156.0 preview --name dev
