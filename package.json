@@ -1,6 +1,7 @@
 {
   "scripts": {
-    "build": "wrangler deploy --dry-run"
+    "build": "wrangler deploy --dry-run",
+    "test": "bun test"
   },
   "dependencies": {
     "@resvg/resvg-wasm": "^2.6.2",

@@ -2,6 +2,12 @@
 
 Cloudflare Worker API for contact inquiries, consultation booking, media uploads, and LaLiga DNS automation.
 
+## Direct contact form contract
+
+`POST /<lang>/contact` (where `<lang>` is `en`, `es`, or `ca`) continues to accept the legacy `multipart/form-data` direct submission. The frontend wire representation for `mode=direct` is form fields: required `name`, `email`, and `privacy=accepted`; optional `company`, `phone`, and `message`; optional `website` as a valid absolute HTTP(S) URL; zero or more repeated `services` fields whose values are `spatial-branding`, `layout-flows`, `visual-impact`, `customer-experience`, `materials-finishes`, `furniture`, `lighting`, `site-coordination`, or `other`; optional singular `stage` with an allowed value `first-space`, `validating-location`, `existing-renovation`, `restyling`, `growth`, `specific-change`, `quick-advice`, or `other`; and optional singular `newsletter_opt_in` whose explicit value is `true` or `false`. Omitted service/stage values mean empty selection, and omitted newsletter opt-in defaults to `false`; privacy acceptance never implies marketing consent. Include the existing `cf-turnstile-response` field as before.
+
+The inquiry email records website, selected service/stage IDs, privacy acceptance, and the explicit newsletter opt-in value. Opt-in is recorded with the inquiry only: this backend does not subscribe the contact to a mailing list or send marketing. Unknown fields and invalid/duplicate singular fields remain rejected, while the existing Turnstile verification and delivery protections remain in force. Consultation submissions are unchanged.
+
 ## Authenticated Open Graph cards
 
 `POST /api/og-cards/generate` accepts `Authorization: Bearer <OG_CARD_API_TOKEN>` and a JSON body containing `cards` for exactly `en`, `es`, and `ca`, each with a `tagline` and `headline`. It generates immutable 1200×630 PNGs and returns `{ "cards": { "<locale>": { "key": "...", "url": "https://media.senshac.com/...", "contentHash": "..." } } }`. Invalid credentials and malformed input are rejected; there is no public rendering route.

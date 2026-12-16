@@ -59,6 +59,27 @@ const consultationFields = new Set([
 	"privacy",
 	"cf-turnstile-response",
 ]);
+const DIRECT_SERVICE_IDS = new Set([
+	"spatial-branding",
+	"layout-flows",
+	"visual-impact",
+	"customer-experience",
+	"materials-finishes",
+	"furniture",
+	"lighting",
+	"site-coordination",
+	"other",
+]);
+const DIRECT_STAGE_IDS = new Set([
+	"first-space",
+	"validating-location",
+	"existing-renovation",
+	"restyling",
+	"growth",
+	"specific-change",
+	"quick-advice",
+	"other",
+]);
 const directContactFields = new Set([
 	"mode",
 	"name",
@@ -68,6 +89,10 @@ const directContactFields = new Set([
 	"message",
 	"privacy",
 	"cf-turnstile-response",
+	"website",
+	"services",
+	"stage",
+	"newsletter_opt_in",
 ]);
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -107,7 +132,7 @@ async function validateFiles(entries, existingFiles = []) {
 
 export function validateDirectContactPayload(formData) {
 	for (const name of directContactFields) {
-		if (name === "cf-turnstile-response") continue;
+		if (name === "cf-turnstile-response" || name === "services") continue;
 		if (formData.getAll(name).length > 1) {
 			return { ok: false, error: "duplicate-field" };
 		}
@@ -126,8 +151,15 @@ export function validateDirectContactPayload(formData) {
 	const phone = String(formData.get("phone") ?? "").trim();
 	const message = String(formData.get("message") ?? "").trim();
 	const privacyAccepted = formData.get("privacy") === "accepted";
+	const website = String(formData.get("website") ?? "").trim();
+	const services = formData.getAll("services").map((value) => String(value).trim());
+	const stage = String(formData.get("stage") ?? "").trim();
+	const newsletterRaw = formData.get("newsletter_opt_in");
+	if (newsletterRaw !== null && newsletterRaw !== "true" && newsletterRaw !== "false")
+		return { ok: false, error: "invalid-option" };
+	const newsletterOptIn = newsletterRaw === "true";
 
-	if (!name || !email || !message || !privacyAccepted) {
+	if (!name || !email || !privacyAccepted) {
 		return { ok: false, error: "missing-field" };
 	}
 	if (
@@ -135,12 +167,31 @@ export function validateDirectContactPayload(formData) {
 		company.length > 200 ||
 		email.length > 254 ||
 		phone.length > 80 ||
-		message.length > 4000
+		message.length > 4000 ||
+		website.length > 2048 ||
+		services.length > DIRECT_SERVICE_IDS.size
 	) {
 		return { ok: false, error: "field-too-long" };
 	}
+	if (
+		services.some((service) => !DIRECT_SERVICE_IDS.has(service)) ||
+		new Set(services).size !== services.length ||
+		(stage && !DIRECT_STAGE_IDS.has(stage))
+	) {
+		return { ok: false, error: "invalid-option" };
+	}
 	if (!EMAIL_PATTERN.test(email)) {
 		return { ok: false, error: "invalid-email" };
+	}
+	if (website) {
+		if (!/^https?:\/\//i.test(website)) return { ok: false, error: "invalid-option" };
+		try {
+			const url = new URL(website);
+			if (!["http:", "https:"].includes(url.protocol) || url.username || url.password)
+				return { ok: false, error: "invalid-option" };
+		} catch {
+			return { ok: false, error: "invalid-option" };
+		}
 	}
 	return {
 		ok: true,
@@ -150,6 +201,11 @@ export function validateDirectContactPayload(formData) {
 		email,
 		phone,
 		message,
+		website,
+		services,
+		stage,
+		privacyAccepted,
+		newsletterOptIn,
 	};
 }
 
