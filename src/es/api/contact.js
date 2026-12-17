@@ -58,7 +58,8 @@ export async function onRequestPost({ request, params, env }) {
       const v = validateDirectContactPayload(form);
       if (!v.ok) return redirect(v.error === "invalid-email" ? "invalidEmail" : "missingFields");
       if (!(await verifyTurnstile(token, request.headers.get("CF-Connecting-IP"), env))) return redirect("turnstileFailed");
-      const response = await sendEmail(env, { reply_to: v.email, subject: `New contact message: ${v.name}`, text: ["New direct contact message from senshac.com", `Name: ${v.name}`, `Company: ${v.company || "Not provided"}`, `Email: ${v.email}`, `Phone: ${v.phone || "Not provided"}`, `Message: ${v.message}`, `Language: ${lang}`].join("\n") });
+      const clean = (value) => String(value || "").replace(/[\r\n]+/g, " ").trim();
+      const response = await sendEmail(env, { reply_to: v.email, subject: `New contact message: ${clean(v.name)}`, text: ["New direct contact message from senshac.com", `Name: ${clean(v.name)}`, `Company: ${clean(v.company) || "Not provided"}`, `Email: ${clean(v.email)}`, `Website: ${clean(v.website) || "Not provided"}`, `Phone: ${clean(v.phone) || "Not provided"}`, `Services: ${v.services.length ? v.services.map(clean).join(", ") : "Not provided"}`, `Stage: ${clean(v.stage) || "Not provided"}`, `Message: ${clean(v.message) || "Not provided"}`, `Privacy accepted: ${v.privacyAccepted ? "Yes" : "No"}`, `Newsletter opt-in: ${v.newsletterOptIn ? "Yes" : "No"} (recorded with inquiry only; no mailing-list subscription is performed)`, `Language: ${lang}`].join("\n") });
       if (!response) return new Response("Contact delivery unavailable", { status: 503 });
       return redirect(response.ok ? undefined : "error", response.ok);
     }
