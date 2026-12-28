@@ -1,0 +1,16 @@
+# Isolated dedicated preview Worker. Deploy only with this config; never wrangler.toml.
+name = "senshac-backend-contact-preview"
+main = "src/index.js"
+compatibility_date = "2026-06-06"
+account_id = "41d4ea19fb0990f630257332c927aedb"
+workers_dev = true
+preview_urls = false
+
+[vars]
+APP_ENV = "development"
+PREVIEW_RETURN_ORIGIN = "https://dev.senshac-frontend.pages.dev"
+
+# Dedicated preview secrets only (DEV_ prefix is required by APP_ENV=development):
+# DEV_GOOGLE_CLIENT_ID, DEV_GOOGLE_CLIENT_SECRET, DEV_GOOGLE_REFRESH_TOKEN,
+# DEV_CONTACT_EMAIL, DEV_TURNSTILE_SECRET_KEY.
+# No production KV/R2, routes, cron triggers, or production API tokens.
